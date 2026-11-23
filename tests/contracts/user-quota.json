@@ -1,0 +1,11 @@
+{
+  "username": "",
+  "enforced": false,
+  "exempt": false,
+  "base_usd": 0,
+  "limit_usd": 0,
+  "spent_usd": 0,
+  "month": "",
+  "month_ends": "",
+  "denials_this_month": 0
+}

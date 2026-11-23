@@ -29,7 +29,7 @@ enmaas usage user|report
 enmaas models list
 enmaas policy decide
 enmaas users create|list|bulk-create|provision|deactivate|reactivate
-enmaas quota get|set
+enmaas quota me|get|set
 ```
 
 Use `enmaas <command> --help` for flags. `--json` emits one stable JSON document; `--color auto|always|never` controls ANSI color in human output.
@@ -55,9 +55,26 @@ enmaas --server http://127.0.0.1:18081 --token "$USER_MANAGEMENT_TOKEN" \
 
 enmaas --server http://127.0.0.1:18081 --token "$ENMAAS_API_KEY" \
   quota get --json
+```
+
+Users can inspect only their own effective quota:
+
+```sh
+enmaas --server http://127.0.0.1:18081 --token "$ENMAAS_API_KEY" \
+  quota me --json
+```
 
 `users bulk-create --create-keys` creates users and 30-day API keys. Use `keys create` when a different key lifetime is required.
+
+## Container image
+
+Every successful build of `main` publishes a multi-platform Linux container image containing the static `enmaas` binary:
+
+```sh
+docker run --rm ghcr.io/redhat-et/enmaas-cli:main --help
 ```
+
+The image is also tagged with `latest` and `sha-<commit>`. Package visibility is controlled by GitHub Packages settings.
 
 ## Configuration
 

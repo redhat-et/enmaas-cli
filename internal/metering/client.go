@@ -165,6 +165,31 @@ type QuotaPolicyUpdate struct {
 	Enforced             *bool    `json:"enforced,omitempty"`
 }
 
+type UserQuota struct {
+	Username         string    `json:"username"`
+	Enforced         bool      `json:"enforced"`
+	Exempt           bool      `json:"exempt"`
+	BaseUSD          float64   `json:"base_usd"`
+	RoleBudgetUSD    float64   `json:"role_budget_usd,omitempty"`
+	CreditUSD        float64   `json:"credit_usd,omitempty"`
+	BudgetSource     string    `json:"budget_source,omitempty"`
+	LimitUSD         float64   `json:"limit_usd"`
+	SpentUSD         float64   `json:"spent_usd"`
+	BaseTokens       int64     `json:"base_tokens,omitempty"`
+	RoleTokenBudget  int64     `json:"role_token_budget,omitempty"`
+	TokenCredit      int64     `json:"token_credit,omitempty"`
+	TokenSource      string    `json:"token_source,omitempty"`
+	TokenLimit       int64     `json:"token_limit,omitempty"`
+	OverLimitModels  []string  `json:"over_limit_models,omitempty"`
+	Month            string    `json:"month"`
+	MonthEnds        time.Time `json:"month_ends"`
+	DenialsThisMonth int       `json:"denials_this_month"`
+}
+
+type userUsageSummary struct {
+	Quota UserQuota `json:"quota"`
+}
+
 type Client struct {
 	transport *httpapi.Client
 }
@@ -346,4 +371,22 @@ func (client *Client) SetQuotaPolicy(ctx context.Context, update QuotaPolicyUpda
 		return QuotaPolicy{}, err
 	}
 	return decode[QuotaPolicy](response)
+}
+
+func (client *Client) UserQuota(ctx context.Context) (UserQuota, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodGet,
+		Path:   "/api/v1/me/usage/summary",
+	})
+	if err != nil {
+		return UserQuota{}, err
+	}
+	summary, err := decode[userUsageSummary](response)
+	if err != nil {
+		return UserQuota{}, err
+	}
+	if summary.Quota.Username == "" {
+		return UserQuota{}, fmt.Errorf("quota response did not identify the caller")
+	}
+	return summary.Quota, nil
 }

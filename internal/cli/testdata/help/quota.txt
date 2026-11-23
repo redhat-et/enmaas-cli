@@ -5,6 +5,7 @@ Usage:
 
 Available Commands:
   get         Read the global monthly quota policy
+  me          Read your monthly quota
   set         Update the global monthly quota policy
 
 Flags:

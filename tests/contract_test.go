@@ -25,6 +25,7 @@ func TestContractShapes(t *testing.T) {
 		{name: "model catalog", fixture: "contracts/model-catalog.json", responseType: reflect.TypeOf(metering.ModelCatalogResponse{}), value: metering.ModelCatalogResponse{}},
 		{name: "usage report", fixture: "contracts/usage-report.json", responseType: reflect.TypeOf(metering.PartnerUsersUsageReport{}), value: metering.PartnerUsersUsageReport{}},
 		{name: "policy decision", fixture: "contracts/policy-decision.json", responseType: reflect.TypeOf(metering.PolicyDecision{}), value: metering.PolicyDecision{}},
+		{name: "user quota", fixture: "contracts/user-quota.json", responseType: reflect.TypeOf(metering.UserQuota{}), value: metering.UserQuota{}},
 	}
 
 	for _, contract := range contracts {

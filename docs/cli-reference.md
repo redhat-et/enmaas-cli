@@ -21,7 +21,8 @@
 
 - `health` and `ready` require no authentication.
 - `keys` commands use trusted identity headers and point `--server` at the MaaS API.
-- `quota` commands use `--token` as a complete API key, establish a dashboard session, and point `--server` at the metering service.
+- `quota me` uses `--token` as the caller's complete API key, establishes a dashboard session, and can read only that caller's effective quota.
+- `quota get` and `quota set` use `--token` as a complete API key, establish a dashboard session, and require an account authorized to administer the global quota policy.
 - `usage`, `models`, and `policy` commands use service bearer tokens and point `--server` at the metering service.
 - `users` commands use the user-management bearer token and point `--server` at the metering service.
 - `users bulk-create --create-keys` additionally uses `--maas-server`, `--maas-username`, and `--maas-groups` to create keys through the MaaS API.
@@ -290,7 +291,15 @@ enmaas users reactivate 00000000-0000-0000-0000-000000000000
 
 ### enmaas quota
 
-Read and update the global monthly user quota policy.
+Read your effective quota and manage the global monthly user quota policy.
+
+### enmaas quota me
+
+Read the authenticated caller's effective monthly quota. The server identifies the caller from the API key; the CLI provides no way to select another user.
+
+```sh
+enmaas quota me --token $ENMAAS_TOKEN
+```
 
 ### enmaas quota get
 

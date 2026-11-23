@@ -87,6 +87,58 @@ func TestQuotaPolicyUsesAPIKeySession(t *testing.T) {
 	}
 }
 
+func TestUserQuotaUsesSelfScopedEndpoint(t *testing.T) {
+	var quotaPath, sessionCookie string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/login":
+			if err := request.ParseForm(); err != nil || request.Form.Get("api_key") != "maas-key" {
+				t.Errorf("login form = %v", request.Form)
+			}
+			http.SetCookie(writer, &http.Cookie{Name: "metering_session", Value: "session-value"})
+			writer.WriteHeader(http.StatusFound)
+		case "/api/v1/me/usage/summary":
+			quotaPath = request.URL.Path
+			sessionCookie = request.Header.Get("Cookie")
+			_, _ = writer.Write([]byte(`{
+				"overview":{"total_requests":2,"total_tokens":100,"total_cost_usd":1.5},
+				"quota":{
+					"username":"user@example.com",
+					"enforced":true,
+					"limit_usd":100,
+					"spent_usd":25,
+					"token_limit":1000,
+					"month":"2026-11",
+					"month_ends":"2026-12-01T00:00:00Z",
+					"denials_this_month":1
+				}
+			}`))
+		default:
+			t.Errorf("path = %q", request.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client := metering.New(httpapi.New(server.URL, "maas-key", time.Second))
+	if err := client.LoginWithAPIKey(context.Background(), "maas-key"); err != nil {
+		t.Fatalf("LoginWithAPIKey() error = %v", err)
+	}
+	quota, err := client.UserQuota(context.Background())
+	if err != nil {
+		t.Fatalf("UserQuota() error = %v", err)
+	}
+	if quotaPath != "/api/v1/me/usage/summary" || sessionCookie != "metering_session=session-value" {
+		t.Fatalf("request path = %q, cookie = %q", quotaPath, sessionCookie)
+	}
+	if quota.Username != "user@example.com" || quota.LimitUSD != 100 || quota.SpentUSD != 25 ||
+		quota.TokenLimit != 1000 || quota.DenialsThisMonth != 1 {
+		t.Fatalf("quota = %#v", quota)
+	}
+	if quota.MonthEnds.Format(time.RFC3339) != "2026-12-01T00:00:00Z" {
+		t.Fatalf("month ends = %s", quota.MonthEnds)
+	}
+}
+
 func TestProvisionLoginSendsManagementContract(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

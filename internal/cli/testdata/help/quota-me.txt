@@ -1,0 +1,20 @@
+Read the authenticated caller's monthly dollar and token quota. The server determines the caller from the API key and ignores any other user selection.
+
+Usage:
+  enmaas quota me [flags]
+
+Examples:
+  enmaas quota me --token $ENMAAS_TOKEN
+
+Flags:
+  -h, --help   help for me
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

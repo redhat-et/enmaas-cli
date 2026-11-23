@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -15,8 +16,28 @@ func newQuotaCommand() *cobra.Command {
 		Short: "Manage monthly user quotas",
 		Long:  "Read and update the global monthly user quota policy.",
 	}
-	command.AddCommand(newQuotaGetCommand(), newQuotaSetCommand())
+	command.AddCommand(newQuotaMeCommand(), newQuotaGetCommand(), newQuotaSetCommand())
 	return command
+}
+
+func newQuotaMeCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:     "me",
+		Short:   "Read your monthly quota",
+		Long:    "Read the authenticated caller's monthly dollar and token quota. The server determines the caller from the API key and ignores any other user selection.",
+		Example: "  enmaas quota me --token $ENMAAS_TOKEN",
+		RunE: func(command *cobra.Command, args []string) error {
+			client, err := quotaClient(command)
+			if err != nil {
+				return err
+			}
+			quota, err := client.UserQuota(command.Context())
+			if err != nil {
+				return err
+			}
+			return renderUserQuota(command, quota)
+		},
+	}
 }
 
 func newQuotaGetCommand() *cobra.Command {
@@ -86,6 +107,28 @@ func quotaClient(command *cobra.Command) (*metering.Client, error) {
 		return nil, err
 	}
 	return client, nil
+}
+
+func renderUserQuota(command *cobra.Command, quota metering.UserQuota) error {
+	if RootOptionsFromCommand(command).JSON {
+		return writeJSON(command, quota)
+	}
+	remaining := quota.LimitUSD - quota.SpentUSD
+	if remaining < 0 {
+		remaining = 0
+	}
+	writeLines(command,
+		fmt.Sprintf("Username: %s", quota.Username),
+		fmt.Sprintf("Month: %s", quota.Month),
+		fmt.Sprintf("Monthly USD quota: $%.2f", quota.LimitUSD),
+		fmt.Sprintf("Monthly USD spent: $%.2f", quota.SpentUSD),
+		fmt.Sprintf("Monthly USD remaining: $%.2f", remaining),
+		fmt.Sprintf("Monthly token limit: %d", quota.TokenLimit),
+		fmt.Sprintf("Enforced: %s", strconv.FormatBool(quota.Enforced)),
+		fmt.Sprintf("Resets: %s", quota.MonthEnds.Format(time.RFC3339)),
+		fmt.Sprintf("Denials this month: %d", quota.DenialsThisMonth),
+	)
+	return nil
 }
 
 func renderQuotaPolicy(command *cobra.Command, policy metering.QuotaPolicy) error {

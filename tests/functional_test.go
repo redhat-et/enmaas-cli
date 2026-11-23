@@ -81,6 +81,11 @@ func TestFunctionalCLI(t *testing.T) {
 			t.Fatalf("new key did not validate: %#v", validated)
 		}
 
+		callerQuota := runJSON(t, "--json", "--server", dashboard, "--token", key, "quota", "me")
+		assertContractKeys(t, callerQuota, "contracts/user-quota.json", "base_usd", "role_budget_usd", "credit_usd",
+			"budget_source", "base_tokens", "role_token_budget", "token_credit", "token_source", "token_limit",
+			"over_limit_models")
+
 		listed := runJSON(t, "--json", "--server", maasServer, "--username", "functional-cli@example.com", "keys", "list")
 		if !containsKeyID(listed, keyID) {
 			t.Fatalf("created key %s not listed", keyID)
