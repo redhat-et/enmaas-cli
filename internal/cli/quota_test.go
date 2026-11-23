@@ -45,7 +45,7 @@ func TestQuotaMeCommandUsesCallerSession(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	command := cli.NewRootCommand(&stdout, &stderr)
-	command.SetArgs([]string{"--server", server.URL, "--token", "maas-key", "quota", "me"})
+	command.SetArgs([]string{"--server", server.URL, "--token", "maas-key", "--username", "other-user@example.com", "quota", "me"})
 	if err := command.Execute(); err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
@@ -102,5 +102,70 @@ func TestQuotaMeCommandRequiresToken(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "--token or ENMAAS_TOKEN is required") {
 		t.Errorf("Execute() error = %v", err)
+	}
+}
+
+func TestQuotaGetCommandUsesAdminEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/login":
+			http.SetCookie(writer, &http.Cookie{Name: "metering_session", Value: "session-value"})
+			writer.WriteHeader(http.StatusFound)
+		case "/api/v1/admin/safety-net":
+			if request.Method != http.MethodGet || request.Header.Get("Cookie") != "metering_session=session-value" {
+				t.Errorf("admin request = %s %s, Cookie = %q", request.Method, request.URL.Path, request.Header.Get("Cookie"))
+			}
+			_, _ = writer.Write([]byte(`{"default_monthly_usd":100,"default_monthly_tokens":10000000000,"enforced":true,"allowed_over_limit_models":[]}`))
+		default:
+			t.Errorf("path = %q", request.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--json", "--server", server.URL, "--token", "admin-key", "quota", "get"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	var policy struct {
+		DefaultMonthlyUSD    float64 `json:"default_monthly_usd"`
+		DefaultMonthlyTokens int64   `json:"default_monthly_tokens"`
+		Enforced             bool    `json:"enforced"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &policy); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, stdout.String())
+	}
+	if policy.DefaultMonthlyUSD != 100 || policy.DefaultMonthlyTokens != 10000000000 || !policy.Enforced {
+		t.Errorf("policy = %#v", policy)
+	}
+}
+
+func TestQuotaGetCommandSurfacesAuthorizationFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/login":
+			http.SetCookie(writer, &http.Cookie{Name: "metering_session", Value: "session-value"})
+			writer.WriteHeader(http.StatusFound)
+		case "/api/v1/admin/safety-net":
+			http.Error(writer, "forbidden", http.StatusForbidden)
+		default:
+			t.Errorf("path = %q", request.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--token", "user-key", "quota", "get"})
+	err := command.Execute()
+	if err == nil {
+		t.Fatal("Execute() error = nil, want authorization failure")
+	}
+	if !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "forbidden") {
+		t.Errorf("Execute() error = %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want no policy output", stdout.String())
 	}
 }
