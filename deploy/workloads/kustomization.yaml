@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: enmaas-cli-dev
+resources:
+  - ../../pricetag/deploy/openshift/overlays/stage
+images:
+  - name: image-registry.openshift-image-registry.svc:5000/enmaas-stage/maas-api
+    newName: image-registry.openshift-image-registry.svc:5000/enmaas-cli-dev/maas-api
+    newTag: poc
+  - name: image-registry.openshift-image-registry.svc:5000/enmaas-stage/metering-service
+    newName: image-registry.openshift-image-registry.svc:5000/enmaas-cli-dev/metering-service
+    newTag: poc
+  - name: image-registry.openshift-image-registry.svc:5000/enmaas-stage/praxis-ai
+    newName: image-registry.openshift-image-registry.svc:5000/enmaas-cli-dev/praxis-ai
+    newTag: poc

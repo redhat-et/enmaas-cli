@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: maas-api
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: migrate
+          image: image-registry.openshift-image-registry.svc:5000/ai-gateway-dogfood/maas-api:latest
+          command: ["python", "-m", "app.migrate"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: maas-db-config
+                  key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      containers:
+        - name: maas-api
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: maas-db-config
+                  key: DATABASE_URL

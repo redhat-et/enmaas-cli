@@ -1,0 +1,27 @@
+Create multiple partner users and optionally create one API key per user.
+
+Usage:
+  enmaas users bulk-create [flags]
+
+Examples:
+  enmaas users bulk-create --count 10 --create-keys --maas-server http://127.0.0.1:18080 --maas-username admin --maas-groups GE
+
+Flags:
+      --count int                number of users to create (default 1)
+      --create-keys              create one API key per user
+      --email-prefix string      generated email prefix (default "enmaas-cli-user")
+  -h, --help                     help for bulk-create
+      --key-name-prefix string   generated API key name prefix (default "enmaas-cli")
+      --maas-groups strings      trusted key-service caller groups
+      --maas-server string       EnMaaS API server used to create keys
+      --maas-username string     trusted key-service caller username
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

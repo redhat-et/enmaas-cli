@@ -1,0 +1,27 @@
+Create a named or ephemeral EnMaaS API key for a trusted caller.
+
+Usage:
+  enmaas keys create [flags]
+
+Examples:
+  enmaas keys create --name ci-key --expires-in 1h
+  enmaas keys create --ephemeral
+
+Flags:
+      --description string    key description
+      --ephemeral             create an ephemeral key
+      --expires-in string     duration such as 30d, 6h, or 90m
+  -h, --help                  help for create
+      --label stringArray     label key=value; repeatable
+      --name string           key name
+      --subscription string   subscription stored verbatim
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

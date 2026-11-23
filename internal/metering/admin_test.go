@@ -1,0 +1,157 @@
+package metering_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/rcook/enmaas-cli/internal/httpapi"
+	"github.com/rcook/enmaas-cli/internal/metering"
+)
+
+func TestCreatePartnerUserSendsContract(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/api/v1/users" {
+			t.Errorf("request = %s %s", request.Method, request.URL.Path)
+		}
+		_ = json.NewDecoder(request.Body).Decode(&body)
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true,"tags":{"email":"user@example.com"}}`))
+	}))
+	defer server.Close()
+
+	client := metering.New(httpapi.New(server.URL, "user-token", time.Second))
+	user, err := client.CreatePartnerUser(context.Background(), metering.CreatePartnerUserRequest{
+		UserID: "user-id",
+		Tags:   map[string]any{"email": "user@example.com"},
+	})
+	if err != nil {
+		t.Fatalf("CreatePartnerUser() error = %v", err)
+	}
+	if body["user_id"] != "user-id" || body["tags"].(map[string]any)["email"] != "user@example.com" {
+		t.Errorf("request = %#v", body)
+	}
+	if user.UserID != "user-id" || !user.Active {
+		t.Errorf("user = %#v", user)
+	}
+}
+
+func TestQuotaPolicyUsesAPIKeySession(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/login":
+			if err := request.ParseForm(); err != nil || request.Form.Get("api_key") != "maas-key" {
+				t.Errorf("login form = %v", request.Form)
+			}
+			http.SetCookie(writer, &http.Cookie{Name: "metering_session", Value: "session-value"})
+			writer.WriteHeader(http.StatusFound)
+		case "/api/v1/admin/safety-net":
+			if request.Header.Get("Cookie") != "metering_session=session-value" {
+				t.Errorf("Cookie = %q", request.Header.Get("Cookie"))
+			}
+			if request.Method == http.MethodPut {
+				var body map[string]any
+				_ = json.NewDecoder(request.Body).Decode(&body)
+				if body["default_monthly_usd"] != float64(100) {
+					t.Errorf("request = %#v", body)
+				}
+			}
+			_, _ = writer.Write([]byte(`{"default_monthly_usd":100,"default_monthly_tokens":10000000000,"enforced":true,"allowed_over_limit_models":[]}`))
+		default:
+			t.Errorf("request = %s %s", request.Method, request.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client := metering.New(httpapi.New(server.URL, "maas-key", time.Second))
+	if err := client.LoginWithAPIKey(context.Background(), "maas-key"); err != nil {
+		t.Fatalf("LoginWithAPIKey() error = %v", err)
+	}
+	policy, err := client.GetQuotaPolicy(context.Background())
+	if err != nil {
+		t.Fatalf("GetQuotaPolicy() error = %v", err)
+	}
+	if policy.DefaultMonthlyUSD != 100 {
+		t.Fatalf("policy = %#v", policy)
+	}
+	updated, err := client.SetQuotaPolicy(context.Background(), metering.QuotaPolicyUpdate{DefaultMonthlyUSD: float64Ptr(100)})
+	if err != nil {
+		t.Fatalf("SetQuotaPolicy() error = %v", err)
+	}
+	if updated.DefaultMonthlyUSD != 100 || !updated.Enforced {
+		t.Fatalf("updated = %#v", updated)
+	}
+}
+
+func TestProvisionLoginSendsManagementContract(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPut || request.URL.Path != "/api/v1/management/users" {
+			t.Errorf("request = %s %s", request.Method, request.URL.Path)
+		}
+		_ = json.NewDecoder(request.Body).Decode(&body)
+		_, _ = writer.Write([]byte(`{"user_id":"user-id","role":"super_admin","active":true,"tags":{}}`))
+	}))
+	defer server.Close()
+
+	client := metering.New(httpapi.New(server.URL, "management-token", time.Second))
+	active := true
+	user, err := client.ProvisionLogin(context.Background(), metering.LoginProvision{
+		Subject: "octo-claw", Name: "Octo Claw", Role: "super_admin", Active: &active,
+	})
+	if err != nil {
+		t.Fatalf("ProvisionLogin() error = %v", err)
+	}
+	if body["subject"] != "octo-claw" || body["name"] != "Octo Claw" || body["role"] != "super_admin" || body["active"] != true {
+		t.Errorf("request = %#v", body)
+	}
+	if user.UserID != "user-id" || user.Role != "super_admin" || !user.Active {
+		t.Errorf("user = %#v", user)
+	}
+}
+
+func TestDeactivatePartnerUser(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodDelete || request.URL.Path != "/api/v1/users/user-id" {
+			t.Errorf("request = %s %s", request.Method, request.URL.Path)
+		}
+		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":false,"tags":{}}`))
+	}))
+	defer server.Close()
+
+	client := metering.New(httpapi.New(server.URL, "user-token", time.Second))
+	user, err := client.DeactivatePartnerUser(context.Background(), "user-id")
+	if err != nil {
+		t.Fatalf("DeactivatePartnerUser() error = %v", err)
+	}
+	if user.UserID != "user-id" || user.Active {
+		t.Errorf("user = %#v", user)
+	}
+}
+
+func TestReactivatePartnerUser(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/api/v1/users/user-id/reactivate" {
+			t.Errorf("request = %s %s", request.Method, request.URL.Path)
+		}
+		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true,"tags":{}}`))
+	}))
+	defer server.Close()
+
+	client := metering.New(httpapi.New(server.URL, "user-token", time.Second))
+	user, err := client.ReactivatePartnerUser(context.Background(), "user-id")
+	if err != nil {
+		t.Fatalf("ReactivatePartnerUser() error = %v", err)
+	}
+	if user.UserID != "user-id" || !user.Active {
+		t.Errorf("user = %#v", user)
+	}
+}
+
+func float64Ptr(value float64) *float64 {
+	return &value
+}

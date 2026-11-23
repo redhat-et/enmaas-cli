@@ -1,0 +1,22 @@
+Inspect the EnMaaS model catalog.
+
+Usage:
+  enmaas models [command]
+
+Available Commands:
+  list        List available models
+
+Flags:
+  -h, --help   help for models
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username
+
+Use "enmaas models [command] --help" for more information about a command.

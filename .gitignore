@@ -1,0 +1,13 @@
+EnMaaS-opps/
+enmaas-api/
+enmaas-loadtest/
+enmaas-platform/
+enmaas-usage-exporter/
+mcp-multimodal-enmaas/
+praxis-ai/
+pricetag/
+pricetag-metering/
+.DS_Store
+dist/
+deploy/.render.*/
+coverage.out

@@ -1,0 +1,23 @@
+Evaluate whether a partner user may invoke or list a model.
+
+Usage:
+  enmaas policy decide [flags]
+
+Examples:
+  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o
+
+Flags:
+      --action string       policy action: invoke or list (default "invoke")
+  -h, --help                help for decide
+      --model string        model ID
+      --subject-id string   policy subject UUID
+      --tenant string       tenant UUID or default (default "default")
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

@@ -1,0 +1,22 @@
+Update the global monthly dollar and optional token quota policy.
+
+Usage:
+  enmaas quota set [flags]
+
+Examples:
+  enmaas quota set --monthly-usd 100
+
+Flags:
+  -h, --help                 help for set
+      --monthly-tokens int   default monthly token quota per user
+      --monthly-usd float    default monthly dollar quota per user
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

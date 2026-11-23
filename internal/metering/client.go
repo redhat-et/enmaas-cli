@@ -1,0 +1,349 @@
+package metering
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rcook/enmaas-cli/internal/httpapi"
+)
+
+type Health struct {
+	Status string `json:"status"`
+}
+
+type UsageTotals struct {
+	Requests            int64   `json:"requests"`
+	PromptTokens        int64   `json:"promptTokens"`
+	CompletionTokens    int64   `json:"completionTokens"`
+	TotalTokens         int64   `json:"totalTokens"`
+	CachedInputTokens   int64   `json:"cachedInputTokens"`
+	CacheCreationTokens int64   `json:"cacheCreationTokens"`
+	ReasoningTokens     int64   `json:"reasoningTokens"`
+	EstimatedCostUSD    float64 `json:"estimatedCostUsd"`
+}
+
+type ModelUsageReport struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	UsageTotals
+}
+
+type UserUsageReport struct {
+	Username string             `json:"username"`
+	Month    string             `json:"month"`
+	AsOf     time.Time          `json:"asOf"`
+	Totals   UsageTotals        `json:"totals"`
+	Models   []ModelUsageReport `json:"models"`
+}
+
+type UsageReportRequest struct {
+	UserIDs []string `json:"user_ids"`
+	From    string   `json:"from"`
+	To      string   `json:"to"`
+}
+
+type PartnerUserUsage struct {
+	UserID string             `json:"user_id"`
+	Tags   map[string]any     `json:"tags"`
+	Active bool               `json:"active"`
+	Totals UsageTotals        `json:"totals"`
+	Models []ModelUsageReport `json:"models"`
+}
+
+type PartnerUsersUsageReport struct {
+	From           time.Time          `json:"from"`
+	To             time.Time          `json:"to"`
+	AsOf           time.Time          `json:"as_of"`
+	Users          []PartnerUserUsage `json:"users"`
+	MissingUserIDs []string           `json:"missing_user_ids"`
+}
+
+type ProviderRef struct {
+	ProviderName string `json:"providerName"`
+	TargetModel  string `json:"targetModel"`
+	APIFormat    string `json:"apiFormat"`
+	Weight       int64  `json:"weight"`
+}
+
+type ModelCatalogEntry struct {
+	ID           string        `json:"id"`
+	OwnedBy      string        `json:"owned_by,omitempty"`
+	ProviderRefs []ProviderRef `json:"provider_refs,omitempty"`
+}
+
+type ModelCatalogResponse struct {
+	Object string              `json:"object"`
+	Data   []ModelCatalogEntry `json:"data"`
+}
+
+type PolicySubject struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+type PolicyResource struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+type PolicyAction struct {
+	Name string `json:"name"`
+}
+
+type PolicyContext struct {
+	Tenant string `json:"tenant"`
+}
+
+type PolicyDecisionRequest struct {
+	Subject  PolicySubject  `json:"subject"`
+	Resource PolicyResource `json:"resource"`
+	Action   PolicyAction   `json:"action"`
+	Context  PolicyContext  `json:"context"`
+}
+
+type PolicyDecision struct {
+	DecisionID    string    `json:"decisionId"`
+	TenantID      string    `json:"tenant"`
+	SubjectID     string    `json:"subjectId,omitempty"`
+	PrincipalType string    `json:"principalType,omitempty"`
+	ModelID       string    `json:"modelId,omitempty"`
+	Action        string    `json:"action"`
+	Decision      string    `json:"decision"`
+	Reason        string    `json:"reason"`
+	PolicyVersion int64     `json:"policyVersion"`
+	AllowedModels []string  `json:"allowedModels"`
+	LatencyMS     int64     `json:"latencyMs"`
+	EvaluatedAt   time.Time `json:"evaluatedAt"`
+}
+
+type CreatePartnerUserRequest struct {
+	UserID string         `json:"user_id"`
+	Tags   map[string]any `json:"tags"`
+}
+
+type PartnerUser struct {
+	UserID string         `json:"user_id"`
+	Active bool           `json:"active"`
+	Tags   map[string]any `json:"tags"`
+}
+
+type LoginProvision struct {
+	Subject string `json:"subject"`
+	Name    string `json:"name"`
+	Role    string `json:"role,omitempty"`
+	Active  *bool  `json:"active,omitempty"`
+}
+
+type ManagedPartnerUser struct {
+	UserID string         `json:"user_id"`
+	Role   string         `json:"role"`
+	Active bool           `json:"active"`
+	Tags   map[string]any `json:"tags"`
+}
+
+type PartnerUserPage struct {
+	Users    []PartnerUser `json:"users"`
+	NextPage *string       `json:"next_page"`
+}
+
+type QuotaPolicy struct {
+	DefaultMonthlyUSD      float64  `json:"default_monthly_usd"`
+	DefaultMonthlyTokens   int64    `json:"default_monthly_tokens"`
+	Enforced               bool     `json:"enforced"`
+	AllowedOverLimitModels []string `json:"allowed_over_limit_models"`
+}
+
+type QuotaPolicyUpdate struct {
+	DefaultMonthlyUSD    *float64 `json:"default_monthly_usd,omitempty"`
+	DefaultMonthlyTokens *int64   `json:"default_monthly_tokens,omitempty"`
+	Enforced             *bool    `json:"enforced,omitempty"`
+}
+
+type Client struct {
+	transport *httpapi.Client
+}
+
+func New(transport *httpapi.Client) *Client {
+	return &Client{transport: transport}
+}
+
+func decode[T any](response httpapi.Response) (T, error) {
+	var value T
+	if len(response.Body) == 0 {
+		return value, nil
+	}
+	if err := json.Unmarshal(response.Body, &value); err != nil {
+		return value, fmt.Errorf("decode response: %w", err)
+	}
+	return value, nil
+}
+
+func (client *Client) Health(ctx context.Context) (Health, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{Method: http.MethodGet, Path: "/health"})
+	if err != nil {
+		return Health{}, err
+	}
+	return decode[Health](response)
+}
+
+func (client *Client) Ready(ctx context.Context) (Health, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{Method: http.MethodGet, Path: "/ready"})
+	if err != nil {
+		return Health{}, err
+	}
+	return decode[Health](response)
+}
+
+func (client *Client) UserUsage(ctx context.Context, username string) (UserUsageReport, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodGet,
+		Path:   "/api/v1/usage/users/" + url.PathEscape(username),
+	})
+	if err != nil {
+		return UserUsageReport{}, err
+	}
+	return decode[UserUsageReport](response)
+}
+
+func (client *Client) UsageReport(ctx context.Context, request UsageReportRequest) (PartnerUsersUsageReport, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodPost,
+		Path:   "/api/v1/usage/reports",
+		Body:   request,
+	})
+	if err != nil {
+		return PartnerUsersUsageReport{}, err
+	}
+	return decode[PartnerUsersUsageReport](response)
+}
+
+func (client *Client) Models(ctx context.Context) (ModelCatalogResponse, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodGet,
+		Path:   "/api/v1/models",
+	})
+	if err != nil {
+		return ModelCatalogResponse{}, err
+	}
+	return decode[ModelCatalogResponse](response)
+}
+
+func (client *Client) PolicyDecide(ctx context.Context, request PolicyDecisionRequest) (PolicyDecision, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodPost,
+		Path:   "/api/v2/policy/decide",
+		Body:   request,
+	})
+	if err != nil {
+		return PolicyDecision{}, err
+	}
+	return decode[PolicyDecision](response)
+}
+
+func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartnerUserRequest) (PartnerUser, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodPost, Path: "/api/v1/users", Body: request,
+	})
+	if err != nil {
+		return PartnerUser{}, err
+	}
+	return decode[PartnerUser](response)
+}
+
+func (client *Client) LoginWithAPIKey(ctx context.Context, apiKey string) error {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method:           http.MethodPost,
+		Path:             "/login",
+		Form:             url.Values{"api_key": {apiKey}},
+		DisableRedirects: true,
+		SuccessStatuses:  []int{http.StatusOK, http.StatusFound},
+	})
+	if err != nil {
+		return err
+	}
+	setCookie := response.Headers.Get("Set-Cookie")
+	if setCookie == "" {
+		return fmt.Errorf("login response did not set a session cookie")
+	}
+	cookie, _, _ := strings.Cut(setCookie, ";")
+	client.transport.SetCookie(cookie)
+	return nil
+}
+
+func (client *Client) ProvisionLogin(ctx context.Context, request LoginProvision) (ManagedPartnerUser, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodPut, Path: "/api/v1/management/users", Body: request,
+	})
+	if err != nil {
+		return ManagedPartnerUser{}, err
+	}
+	return decode[ManagedPartnerUser](response)
+}
+
+func (client *Client) DeactivatePartnerUser(ctx context.Context, userID string) (PartnerUser, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodDelete, Path: "/api/v1/users/" + url.PathEscape(userID),
+	})
+	if err != nil {
+		return PartnerUser{}, err
+	}
+	return decode[PartnerUser](response)
+}
+
+func (client *Client) ReactivatePartnerUser(ctx context.Context, userID string) (PartnerUser, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodPost, Path: "/api/v1/users/" + url.PathEscape(userID) + "/reactivate",
+	})
+	if err != nil {
+		return PartnerUser{}, err
+	}
+	return decode[PartnerUser](response)
+}
+
+func (client *Client) ListPartnerUsers(ctx context.Context, limit, offset int, includeInactive bool) (PartnerUserPage, error) {
+	values := url.Values{}
+	if limit > 0 {
+		values.Set("limit", strconv.Itoa(limit))
+	}
+	if offset > 0 {
+		values.Set("offset", strconv.Itoa(offset))
+	}
+	if includeInactive {
+		values.Set("include_inactive", "true")
+	}
+	path := "/api/v1/users"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	response, err := client.transport.Do(ctx, httpapi.Request{Method: http.MethodGet, Path: path})
+	if err != nil {
+		return PartnerUserPage{}, err
+	}
+	return decode[PartnerUserPage](response)
+}
+
+func (client *Client) GetQuotaPolicy(ctx context.Context) (QuotaPolicy, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodGet, Path: "/api/v1/admin/safety-net",
+	})
+	if err != nil {
+		return QuotaPolicy{}, err
+	}
+	return decode[QuotaPolicy](response)
+}
+
+func (client *Client) SetQuotaPolicy(ctx context.Context, update QuotaPolicyUpdate) (QuotaPolicy, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodPut, Path: "/api/v1/admin/safety-net", Body: update,
+	})
+	if err != nil {
+		return QuotaPolicy{}, err
+	}
+	return decode[QuotaPolicy](response)
+}

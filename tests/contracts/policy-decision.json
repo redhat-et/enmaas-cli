@@ -1,0 +1,14 @@
+{
+  "decisionId": "",
+  "tenant": "",
+  "subjectId": "",
+  "principalType": "",
+  "modelId": "",
+  "action": "",
+  "decision": "",
+  "reason": "",
+  "policyVersion": 0,
+  "allowedModels": [],
+  "latencyMs": 0,
+  "evaluatedAt": ""
+}

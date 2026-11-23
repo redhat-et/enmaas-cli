@@ -1,0 +1,35 @@
+enmaas is a command-line client for EnMaaS API keys and PriceTag metering.
+Use the focused command groups to manage keys, usage, models, and policy.
+
+Usage:
+  enmaas [command]
+
+Examples:
+  enmaas --server https://dashboard.example.com health
+  enmaas --server https://dashboard.example.com --json models list
+
+Available Commands:
+  completion  Generate the autocompletion script for the specified shell
+  health      Check service health
+  help        Help about any command
+  keys        Manage EnMaaS API keys
+  models      Inspect the model catalog
+  policy      Evaluate model access policy
+  quota       Manage monthly user quotas
+  ready       Check service readiness
+  usage       Read usage reports
+  users       Manage partner users
+
+Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+  -h, --help               help for enmaas
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username
+  -v, --version            version for enmaas
+
+Use "enmaas [command] --help" for more information about a command.

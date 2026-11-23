@@ -1,0 +1,23 @@
+List partner users with pagination and optional inactive-user inclusion.
+
+Usage:
+  enmaas users list [flags]
+
+Examples:
+  enmaas users list --limit 50 --offset 100 --include-inactive
+
+Flags:
+  -h, --help               help for list
+      --include-inactive   include inactive users
+      --limit int          page size (default 50)
+      --offset int         page offset
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

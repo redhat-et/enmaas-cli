@@ -1,0 +1,20 @@
+Read one API key's metadata by its ID.
+
+Usage:
+  enmaas keys get ID [flags]
+
+Examples:
+  enmaas keys get 00000000-0000-0000-0000-000000000000
+
+Flags:
+  -h, --help   help for get
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

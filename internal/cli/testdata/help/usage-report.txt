@@ -1,0 +1,23 @@
+Read a time-bounded usage report for one or more partner users.
+
+Usage:
+  enmaas usage report [flags]
+
+Examples:
+  enmaas usage report --user-id 00000000-0000-0000-0000-000000000000 --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z
+
+Flags:
+      --from string           RFC3339 inclusive start
+  -h, --help                  help for report
+      --to string             RFC3339 exclusive end
+      --user-id stringArray   partner user UUID; repeatable
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

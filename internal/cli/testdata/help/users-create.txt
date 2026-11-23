@@ -1,0 +1,24 @@
+Create one partner user from a stable UUID and tag set.
+
+Usage:
+  enmaas users create [flags]
+
+Examples:
+  enmaas users create --email user@example.com --first-name Given --last-name Family
+
+Flags:
+      --email string        user email
+      --first-name string   user first name
+  -h, --help                help for create
+      --last-name string    user last name
+      --user-id string      partner user UUID; generated when omitted
+
+Global Flags:
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username
