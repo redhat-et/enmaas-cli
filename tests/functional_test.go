@@ -242,7 +242,7 @@ func assertContractKeys(t *testing.T, actual map[string]any, fixture string, opt
 		optional[key] = true
 	}
 	for _, key := range topLevelKeys(actual) {
-		if _, ok := expected[key]; !ok {
+		if _, ok := expected[key]; !ok && !optional[key] {
 			t.Errorf("live contract includes unexpected key %q", key)
 		}
 	}
