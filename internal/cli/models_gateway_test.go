@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -230,5 +231,50 @@ func TestModelsGatewayHonorsTimeout(t *testing.T) {
 		"--key-file", writeTestFile(t, "recipient.key", gatewayFixtureKey), "--timeout", "150ms")
 	if result.Err == nil || !strings.Contains(result.Err.Error(), "request timed out") || result.Stdout != "" {
 		t.Fatal("gateway timeout was not reported safely")
+	}
+}
+
+func TestModelsGatewayStopsOnTextOutputFailure(t *testing.T) {
+	t.Setenv("ENMAAS_TIMEOUT", "5s")
+	t.Setenv("ENMAAS_ORIGIN", "")
+	keyFile := writeTestFile(t, "recipient.key", gatewayFixtureKey)
+	ca := newTestCertificateAuthority(t, "gateway output fixture CA")
+	var requests atomic.Int32
+	server := startTLSServer(t, ca.issueLoopback(t), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/models" ||
+			r.Header.Get("Authorization") != "Bearer "+gatewayFixtureKey {
+			t.Error("unexpected authenticated catalog request")
+		}
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"alpha","owned_by":"praxis"},{"id":"beta","owned_by":"praxis"}]}`)
+	}))
+	args := []string{"models", "gateway", "--server", server.URL, "--ca-file", ca.writePEM(t, "ca.pem"), "--key-file", keyFile}
+
+	writeError := errors.New("synthetic destination failure")
+	for _, tc := range []struct {
+		name    string
+		failAt  int
+		failure error
+	}{
+		{"header error", 1, writeError},
+		{"header short write", 1, nil},
+		{"row error", 2, writeError},
+		{"row short write", 2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests.Store(0)
+			output := &catalogOutput{failAt: tc.failAt, failure: tc.failure}
+			command := cli.NewRootCommand(output, io.Discard)
+			command.SetArgs(args)
+
+			want := tc.failure
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if err := command.Execute(); !errors.Is(err, want) || output.attempts != tc.failAt || requests.Load() != 1 {
+				t.Fatalf("got %d requests, %d write attempts and error %v, want one request, %d attempts and %v",
+					requests.Load(), output.attempts, err, tc.failAt, want)
+			}
+		})
 	}
 }

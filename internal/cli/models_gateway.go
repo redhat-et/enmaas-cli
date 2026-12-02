@@ -71,9 +71,13 @@ func newModelsGatewayCommand() *cobra.Command {
 			if options.JSON {
 				return writeJSON(command, catalog)
 			}
-			writeLines(command, "ID  OWNER")
+			if err := writeLines(command, "ID  OWNER"); err != nil {
+				return err
+			}
 			for _, model := range catalog.Data {
-				writeLines(command, model.ID+"  "+model.OwnedBy)
+				if err := writeLines(command, model.ID+"  "+model.OwnedBy); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
