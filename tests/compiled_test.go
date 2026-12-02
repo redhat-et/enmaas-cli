@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -25,8 +26,40 @@ import (
 
 var compiledBinary string
 
+// TestMain selects the binary under test. Without environment variables it
+// builds a throwaway binary from the current source (the ordinary offline
+// path). With ENMAAS_BIN set it executes exactly that executable. With
+// ENMAAS_EXPECTED_VERSION also set — the packaging verification path — the
+// supplied executable must exist, be executable and report exactly the
+// expected version before any test runs: the harness never rebuilds or
+// substitutes another binary on that path.
 func TestMain(m *testing.M) {
+	expectedVersion := os.Getenv("ENMAAS_EXPECTED_VERSION")
+	if expectedVersion != "" && os.Getenv("ENMAAS_BIN") == "" {
+		// Packaging verification requires the exact executable: without it
+		// the harness would build a substitute and could report a false
+		// positive when the expected version matches the development
+		// default. Fail closed instead.
+		fmt.Fprintln(os.Stderr, "ENMAAS_EXPECTED_VERSION requires ENMAAS_BIN: supply the exact executable to verify")
+		os.Exit(1)
+	}
 	if path := os.Getenv("ENMAAS_BIN"); path != "" {
+		if expectedVersion != "" {
+			info, err := os.Stat(path)
+			if err != nil || info.IsDir() {
+				fmt.Fprintf(os.Stderr, "ENMAAS_BIN %q is not an executable file\n", path)
+				os.Exit(1)
+			}
+			output, err := exec.Command(path, "--version").CombinedOutput()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "ENMAAS_BIN %q could not be executed: %v\n%s", path, err, output)
+				os.Exit(1)
+			}
+			if want := "enmaas version " + expectedVersion + "\n"; string(output) != want {
+				fmt.Fprintf(os.Stderr, "ENMAAS_BIN reports %q, want exactly %q\n", output, want)
+				os.Exit(1)
+			}
+		}
 		compiledBinary = path
 		code := m.Run()
 		os.Exit(code)
@@ -57,6 +90,12 @@ func TestCompiledCLI(t *testing.T) {
 	t.Run("key validation contract", testCompiledKeyValidation)
 	t.Run("version", func(t *testing.T) {
 		output := runCompiledCLI(t, "--version")
+		if expected := os.Getenv("ENMAAS_EXPECTED_VERSION"); expected != "" {
+			if want := "enmaas version " + expected + "\n"; output != want {
+				t.Fatalf("version output = %q, want exactly %q", output, want)
+			}
+			return
+		}
 		if !strings.Contains(output, "enmaas version") {
 			t.Fatalf("version output = %q", output)
 		}

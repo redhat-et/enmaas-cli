@@ -86,6 +86,16 @@ func (options *RootOptions) LoadEnvironment() {
 	}
 }
 
+// cliVersion is the version reported by --version. It defaults to the
+// current development version and can be overridden at link time when
+// packaging a versioned candidate:
+//
+//	go build -ldflags "-X github.com/rcook/enmaas-cli/internal/cli.cliVersion=1.2.3"
+//
+// Git revision and working-tree state remain available through Go's
+// standard build metadata and are not duplicated here.
+var cliVersion = "0.1.0"
+
 func NewRootCommand(stdout, stderr io.Writer) *cobra.Command {
 	options := NewRootOptions()
 	options.LoadEnvironment()
@@ -97,7 +107,7 @@ func NewRootCommand(stdout, stderr io.Writer) *cobra.Command {
 			"Use the focused command groups to manage keys, usage, models, and policy.",
 		Example: "  enmaas --server https://dashboard.example.com health\n" +
 			"  enmaas --server https://dashboard.example.com --json models list",
-		Version:       "0.1.0",
+		Version:       cliVersion,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {

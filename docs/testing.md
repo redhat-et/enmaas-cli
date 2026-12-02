@@ -40,6 +40,27 @@ synthetic subprocesses and loopback fixtures:
 go test -tags functional ./tests -run '^TestFunctionalOffline' -count=1
 ```
 
+## Verify an exact candidate executable
+
+Build and check the checksum manifest using the
+[local candidate targets](../README.md#local-versioned-candidates). Run the
+compiled selector on a host that can execute the candidate's platform and
+architecture. The CI candidate path executes the Linux AMD64 binary on an AMD64
+runner. For an existing local AMD64 candidate on such a runner:
+
+```sh
+ENMAAS_BIN="$PWD/dist/enmaas_0.1.0-dev_linux_amd64" \
+  ENMAAS_EXPECTED_VERSION=0.1.0-dev \
+  go test -tags compiled ./tests -run '^TestCompiledCLI$' -count=1
+make verify-candidates VERSION=0.1.0-dev
+```
+
+When a binary is supplied, `TestMain` executes that path. A requested
+version requires an explicit executable and exact version output. Missing
+binaries and wrong versions fail before tests run. The selector builds a
+temporary binary only when neither input is set. Record the candidate SHA,
+toolchain, test counts and explicit skips separately.
+
 ## Live verification boundaries
 
 Use live tests only for an approved target and approved synthetic identities.

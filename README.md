@@ -17,6 +17,33 @@ To install a binary into `GOPATH/bin`:
 go install ./cmd/enmaas
 ```
 
+### Local versioned candidates
+
+The candidate targets create and verify local Linux AMD64 and ARM64 binaries.
+Run the build from the exact source revision you intend to verify.
+
+```sh
+make candidates VERSION=0.1.0-dev
+make verify-candidates VERSION=0.1.0-dev
+```
+
+The outputs in `dist/` are
+`enmaas_0.1.0-dev_linux_amd64`, `enmaas_0.1.0-dev_linux_arm64` and
+`SHA256SUMS`. Verification checks the existing files without rebuilding.
+Use the binary matching the target architecture. For example, on Linux AMD64,
+install it into a user-owned directory on your `PATH`:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+install -m 755 dist/enmaas_0.1.0-dev_linux_amd64 "$HOME/.local/bin/enmaas"
+enmaas --version
+```
+
+For macOS, use the native source build. The Linux candidates are engineering
+artifacts. Release owners determine approved platforms, signing, provenance
+and publication. The [CI workflow](.github/workflows/ci.yml) separately configures
+container image publication on successful `main` pushes.
+
 ## Commands
 
 Point `--server` at the approved endpoint for the command. For example,
