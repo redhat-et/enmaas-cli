@@ -66,7 +66,7 @@ session requests use the server's scheme and host as Origin and send
 suppresses both automatic headers.
 
 Redirects, where allowed, stay within the original scheme, host and port.
-Quota sessions reject redirects.
+Exact-key get, creation, validation and revocation and quota sessions reject redirects.
 
 ## Command reference
 
@@ -101,7 +101,14 @@ Create, inspect, revoke, and validate EnMaaS API keys.
 
 ### enmaas keys create
 
-Create a named or ephemeral API key.
+Create a named or ephemeral key through direct MaaS administration. Save the
+one-time value through a restricted delivery path. Direct keys bypass
+PriceTag's managed tracking and require explicit offboarding.
+
+A missing key ID, missing one-time value or failed request leaves creation
+unconfirmed. Reconcile the requested name or, for a nameless ephemeral key,
+the caller's recent keys before retrying. When available, the diagnostic
+retains the HTTP status without including response bodies or key values.
 
 | Flag | Description |
 |---|---|
@@ -119,12 +126,18 @@ enmaas keys create --ephemeral
 
 ### enmaas keys list
 
-List API keys owned by a caller.
+List API keys. The caller identity comes from the global `--username` flag or `ENMAAS_USERNAME`; `--filter-username` searches a specific user's keys, and the server decides whether the caller is authorized to see them — non-administrators cannot search another user's keys. Without `--filter-username` no username filter is sent: non-administrators receive their own keys, and administrators may receive every key they are authorized to access.
+
+To explicitly filter results to the caller, pass the same value as both caller and filter:
+
+```sh
+enmaas --username admin keys list --filter-username admin
+```
 
 | Flag | Description |
 |---|---|
 | `--status` | Repeatable status filter. |
-| `--username` | Username filter. |
+| `--filter-username` | Username search filter, independent of the caller identity. |
 | `--subscription` | Subscription filter. |
 | `--include-ephemeral` | Include ephemeral keys. |
 | `--sort-by` | Sort field. Defaults to `created_at`. |
@@ -134,6 +147,8 @@ List API keys owned by a caller.
 
 ```sh
 enmaas keys list --status active --limit 20
+
+enmaas --username admin@example.com keys list --filter-username user@example.com
 ```
 
 ### enmaas keys config
@@ -146,7 +161,9 @@ enmaas keys config --json
 
 ### enmaas keys get ID
 
-Read one API key's metadata by ID.
+Read one API key's metadata by ID. The identifier must be a single non-empty path segment; separators, whitespace, and encoded characters are rejected before any request.
+
+`keys get` and `keys revoke` reject redirects so metadata verification and revocation stay bound to the exact key endpoint.
 
 ```sh
 enmaas keys get 00000000-0000-0000-0000-000000000000
@@ -154,7 +171,7 @@ enmaas keys get 00000000-0000-0000-0000-000000000000
 
 ### enmaas keys revoke ID
 
-Revoke one API key by ID.
+Revoke one API key by ID. The identifier must be a single non-empty path segment; separators, whitespace, and encoded characters are rejected before any request.
 
 ```sh
 enmaas keys revoke 00000000-0000-0000-0000-000000000000
@@ -162,7 +179,7 @@ enmaas keys revoke 00000000-0000-0000-0000-000000000000
 
 ### enmaas keys validate
 
-Validate a complete API key value.
+Validate a complete API key value. The service must return an explicit boolean validity result. Missing, null, or malformed validity fails the command.
 
 | Flag | Description |
 |---|---|
@@ -170,8 +187,7 @@ Validate a complete API key value.
 | `--key-file` | File containing the complete API key. |
 
 ```sh
-enmaas keys validate --key sk-example
-enmaas keys validate --key-file /path/to/key
+enmaas keys validate --key-file "$KEY_FILE"
 ```
 
 ### enmaas usage

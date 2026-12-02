@@ -3,8 +3,12 @@ package apikeys_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,6 +130,7 @@ func TestGetRevokeAndValidateUseCorrectPaths(t *testing.T) {
 		invoke func(client *apikeys.Client) error
 		method string
 		path   string
+		body   string
 	}{
 		{
 			name: "get",
@@ -153,6 +158,7 @@ func TestGetRevokeAndValidateUseCorrectPaths(t *testing.T) {
 			},
 			method: http.MethodPost,
 			path:   "/internal/v1/api-keys/validate",
+			body:   `{"valid":true}`,
 		},
 	}
 
@@ -162,7 +168,7 @@ func TestGetRevokeAndValidateUseCorrectPaths(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				method = request.Method
 				path = request.URL.Path
-				_, _ = writer.Write([]byte(`{}`))
+				_, _ = writer.Write([]byte(test.body))
 			}))
 			defer server.Close()
 
@@ -176,3 +182,89 @@ func TestGetRevokeAndValidateUseCorrectPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestExactKeyRequestsRejectRedirects(t *testing.T) {
+	const keyPath = "/v1/api-keys/key-id"
+	operations := []struct {
+		method string
+		run    func(*apikeys.Client, context.Context, string) (apikeys.APIKey, error)
+	}{
+		{http.MethodGet, (*apikeys.Client).Get},
+		{http.MethodDelete, (*apikeys.Client).Revoke},
+	}
+	for _, operation := range operations {
+		for _, status := range []int{
+			http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+			http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+		} {
+			t.Run(operation.method+"/"+strconv.Itoa(status), func(t *testing.T) {
+				var otherRequests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != keyPath {
+						otherRequests.Add(1)
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if r.Method != operation.method {
+						t.Errorf("request method = %s, want %s", r.Method, operation.method)
+					}
+					w.Header().Set("Location", "/unexpected")
+					w.WriteHeader(status)
+				}))
+				defer server.Close()
+
+				client := apikeys.New(httpapi.New(server.URL, "", time.Second), identity())
+				_, err := operation.run(client, context.Background(), "key-id")
+				var responseErr httpapi.APIError
+				if !errors.As(err, &responseErr) || responseErr.StatusCode != status {
+					t.Errorf("request error = %v, want the original HTTP %d", err, status)
+				}
+				if count := otherRequests.Load(); count != 0 {
+					t.Errorf("unexpected requests after redirect: %d", count)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateRequiresExplicitBoolean(t *testing.T) {
+	const key = "synthetic-validation-marker"
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       *bool
+	}{
+		{"valid", `{"valid":true,"username":"caller"}`, 200, boolPointer(true)},
+		{"invalid", `{"valid":false}`, 200, boolPointer(false)},
+		{"missing", `{}`, 200, nil},
+		{"null", `{"valid":null}`, 200, nil},
+		{"empty", "", 200, nil},
+		{"broken", `{"valid":`, 200, nil},
+		{"wrong type", `{"valid":"` + key + `"}`, 200, nil},
+		{"backend", "rejected " + key, 403, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			result, err := apikeys.New(httpapi.New(server.URL, "", time.Second), identity()).Validate(context.Background(), key)
+			if tc.want != nil {
+				if err != nil || result.Valid != *tc.want || (*tc.want && result.Username != "caller") {
+					t.Fatal("explicit result did not preserve validity and identity")
+				}
+				return
+			}
+			if err == nil || strings.Contains(err.Error(), key) {
+				t.Fatal("expected a credential-safe error")
+			}
+			var apiErr httpapi.APIError
+			if errors.As(err, &apiErr) != (tc.status != 200) || (tc.status != 200 && apiErr.StatusCode != tc.status) {
+				t.Fatal("incorrect backend failure classification")
+			}
+		})
+	}
+}
+
+func boolPointer(value bool) *bool { return &value }

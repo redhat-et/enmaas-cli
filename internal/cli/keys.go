@@ -6,10 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/spf13/cobra"
-
 	"github.com/rcook/enmaas-cli/internal/apikeys"
 	"github.com/rcook/enmaas-cli/internal/httpapi"
+	"github.com/spf13/cobra"
 )
 
 func apiKeyClient(command *cobra.Command) *apikeys.Client {
@@ -52,6 +51,7 @@ func newKeysCreateCommand() *cobra.Command {
 		Long:  "Create a named or ephemeral EnMaaS API key for a trusted caller.",
 		Example: "  enmaas keys create --name ci-key --expires-in 1h\n" +
 			"  enmaas keys create --ephemeral",
+		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			options := RootOptionsFromCommand(command)
 			if !request.Ephemeral && strings.TrimSpace(request.Name) == "" {
@@ -94,15 +94,18 @@ func newKeysCreateCommand() *cobra.Command {
 
 func newKeysListCommand() *cobra.Command {
 	var statuses []string
-	var username, subscription, sortBy, sortOrder string
+	var filterUsername, subscription, sortBy, sortOrder string
 	var includeEphemeral bool
 	var limit, offset int
 
 	command := &cobra.Command{
-		Use:     "list",
-		Short:   "List API keys",
-		Long:    "List API keys owned by a caller, with optional status and pagination filters.",
-		Example: "  enmaas keys list --status active --limit 20",
+		Use:   "list",
+		Short: "List API keys",
+		Long: "List API keys, with optional status, username, and pagination filters. The caller identity " +
+			"comes from --username or ENMAAS_USERNAME; --filter-username searches a different user's keys " +
+			"and the server decides whether the caller is authorized to see them.",
+		Example: "  enmaas keys list --status active --limit 20\n" +
+			"  enmaas --username admin@example.com keys list --filter-username user@example.com",
 		RunE: func(command *cobra.Command, args []string) error {
 			options := RootOptionsFromCommand(command)
 			if options.Username == "" {
@@ -110,7 +113,7 @@ func newKeysListCommand() *cobra.Command {
 			}
 			request := apikeys.SearchRequest{
 				Filters: &apikeys.SearchFilters{
-					Username: username, Status: statuses, Subscription: subscription, IncludeEphemeral: includeEphemeral,
+					Username: filterUsername, Status: statuses, Subscription: subscription, IncludeEphemeral: includeEphemeral,
 				},
 				Sort:       &apikeys.SortParams{By: sortBy, Order: sortOrder},
 				Pagination: &apikeys.PaginationParams{Limit: limit, Offset: offset},
@@ -131,7 +134,7 @@ func newKeysListCommand() *cobra.Command {
 	}
 
 	command.Flags().StringArrayVar(&statuses, "status", nil, "status filter; repeatable")
-	command.Flags().StringVar(&username, "username", "", "username filter")
+	command.Flags().StringVar(&filterUsername, "filter-username", "", "username search filter, independent of the caller identity")
 	command.Flags().StringVar(&subscription, "subscription", "", "subscription filter")
 	command.Flags().BoolVar(&includeEphemeral, "include-ephemeral", false, "include ephemeral keys")
 	command.Flags().StringVar(&sortBy, "sort-by", "created_at", "sort field")
@@ -170,7 +173,11 @@ func newKeysGetCommand() *cobra.Command {
 		Short:   "Get API key metadata",
 		Long:    "Read one API key's metadata by its ID.",
 		Example: "  enmaas keys get 00000000-0000-0000-0000-000000000000",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			if RootOptionsFromCommand(command).Username == "" {
+				return fmt.Errorf("--username is required to get keys")
+			}
 			key, err := apiKeyClient(command).Get(command.Context(), args[0])
 			if err != nil {
 				return err
@@ -186,7 +193,11 @@ func newKeysRevokeCommand() *cobra.Command {
 		Short:   "Revoke an API key",
 		Long:    "Revoke one API key by its ID.",
 		Example: "  enmaas keys revoke 00000000-0000-0000-0000-000000000000",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			if RootOptionsFromCommand(command).Username == "" {
+				return fmt.Errorf("--username is required to revoke keys")
+			}
 			key, err := apiKeyClient(command).Revoke(command.Context(), args[0])
 			if err != nil {
 				return err

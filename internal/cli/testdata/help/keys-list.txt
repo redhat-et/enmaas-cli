@@ -1,21 +1,22 @@
-List API keys owned by a caller, with optional status and pagination filters.
+List API keys, with optional status, username, and pagination filters. The caller identity comes from --username or ENMAAS_USERNAME; --filter-username searches a different user's keys and the server decides whether the caller is authorized to see them.
 
 Usage:
   enmaas keys list [flags]
 
 Examples:
   enmaas keys list --status active --limit 20
+  enmaas --username admin@example.com keys list --filter-username user@example.com
 
 Flags:
-  -h, --help                  help for list
-      --include-ephemeral     include ephemeral keys
-      --limit int             page size (default 50)
-      --offset int            page offset
-      --sort-by string        sort field (default "created_at")
-      --sort-order string     sort direction (default "desc")
-      --status stringArray    status filter; repeatable
-      --subscription string   subscription filter
-      --username string       username filter
+      --filter-username string   username search filter, independent of the caller identity
+  -h, --help                     help for list
+      --include-ephemeral        include ephemeral keys
+      --limit int                page size (default 50)
+      --offset int               page offset
+      --sort-by string           sort field (default "created_at")
+      --sort-order string        sort direction (default "desc")
+      --status stringArray       status filter; repeatable
+      --subscription string      subscription filter
 
 Global Flags:
       --ca-file string     PEM file of certificate authorities that supplement system trust
@@ -27,3 +28,4 @@ Global Flags:
       --tenant string      tenant sent as X-MaaS-Tenant
       --timeout duration   API request timeout (default 30s)
       --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username
