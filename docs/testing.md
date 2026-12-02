@@ -65,7 +65,8 @@ toolchain, test counts and explicit skips separately.
 
 Use live tests only for an approved target and approved synthetic identities.
 Record the exact profile and selected scenarios in the evidence. A local
-fixture pass establishes the behavior of the CLI or harness.
+fixture pass establishes the behavior of the CLI or harness. Live claims
+belong to the profiles in the [capability matrix](capability-matrix.md).
 
 ### OpenShift
 
@@ -125,4 +126,5 @@ arguments. Privileged or same-user process inspection can still read them.
 Keep fixture keys synthetic and omit credentials and potentially secret
 stdout from failure diagnostics. For live runs, authorize the exact target
 and ownership, verify cleanup independently, and report unresolved state
-without printing a credential.
+without printing a credential. The [onboarding runbook](onboarding.md#failure-recovery)
+describes recovery after uncertain key or account changes.

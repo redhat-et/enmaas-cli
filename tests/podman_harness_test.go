@@ -10,7 +10,8 @@ package tests
 // ecbd5a8 with the default published images): a public HTTPS gateway on 8443
 // behind a private CA that only routes allowlisted dashboard routes, a
 // private MaaS listener, and a private PriceTag metering listener whose
-// health endpoints answer with an empty body.
+// health endpoints answer with an empty body. See docs/capability-matrix.md
+// for the verified deployment profiles and qualification boundaries.
 //
 // The scenario functions execute the compiled enmaas binary against
 // explicitly configured service URLs. They never discover infrastructure,

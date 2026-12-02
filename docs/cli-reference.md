@@ -68,7 +68,8 @@ suppresses both automatic headers.
 
 Redirects, where allowed, stay within the original scheme, host and port.
 Exact-key get, creation, validation and revocation, quota sessions and the
-partner and management user changes reject redirects.
+partner and management user changes reject redirects. See the
+[capability matrix](capability-matrix.md) for profile-specific limitations.
 
 ## Command reference
 
@@ -105,7 +106,8 @@ Create, inspect, revoke, and validate EnMaaS API keys.
 
 Create a named or ephemeral key through direct MaaS administration. Save the
 one-time value through a restricted delivery path. Direct keys bypass
-PriceTag's managed tracking and require explicit offboarding.
+PriceTag's managed tracking and require explicit offboarding. Use the
+[onboarding runbook](onboarding.md) for recipient-owned managed issuance.
 
 A missing key ID, missing one-time value or failed request leaves creation
 unconfirmed. Reconcile the requested name or, for a nameless ephemeral key,
@@ -235,7 +237,7 @@ Inspect the EnMaaS model catalog.
 
 ### enmaas models list
 
-List every available model.
+List every available model from the metering service's credential-protected catalog. Requires the model-catalog bearer token; unavailable on deployments without the catalog API.
 
 ```sh
 enmaas models list --json
@@ -297,6 +299,7 @@ enmaas users create \
 Generate synthetic test accounts. Optional keys are created under the
 MaaS operator identity, expire after 30 days and have their one-time values
 discarded. Deactivating the generated accounts leaves those keys in place.
+For recipient-owned keys use the [managed onboarding workflow](onboarding.md).
 
 | Flag | Description |
 |---|---|
