@@ -449,8 +449,7 @@ func TestKeysCreateCommandConfirmsMutation(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			switch request.URL.Path {
 			case "/api/v1/users":
-				writer.WriteHeader(http.StatusCreated)
-				_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true,"tags":{}}`))
+				respondWithCreatedPartner(t, writer, request)
 			case "/v1/api-keys":
 				var body struct {
 					Name string `json:"name"`
@@ -476,6 +475,9 @@ func TestKeysCreateCommandConfirmsMutation(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), createdName) {
 			t.Errorf("bulk failure diagnostic omitted the generated key name %q: %v", createdName, err)
+		}
+		if !strings.Contains(err.Error(), "created_users=1 created_keys=0") {
+			t.Errorf("bulk failure diagnostic omitted confirmed progress: %v", err)
 		}
 	})
 }

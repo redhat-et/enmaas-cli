@@ -23,23 +23,136 @@ func TestCreatePartnerUserSendsContract(t *testing.T) {
 		}
 		_ = json.NewDecoder(request.Body).Decode(&body)
 		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true,"tags":{"email":"user@example.com"}}`))
+		_, _ = writer.Write([]byte(`{"user_id":"abcdefab-cdef-4abc-8def-abcdefabcdef","active":true,"tags":{"email":"user@example.com"}}`))
 	}))
 	defer server.Close()
 
 	client := metering.New(httpapi.New(server.URL, "user-token", time.Second))
 	user, err := client.CreatePartnerUser(context.Background(), metering.CreatePartnerUserRequest{
-		UserID: "user-id",
+		UserID: "abcdefab-cdef-4abc-8def-abcdefabcdef",
 		Tags:   map[string]any{"email": "user@example.com"},
 	})
 	if err != nil {
 		t.Fatalf("CreatePartnerUser() error = %v", err)
 	}
-	if body["user_id"] != "user-id" || body["tags"].(map[string]any)["email"] != "user@example.com" {
+	if body["user_id"] != "abcdefab-cdef-4abc-8def-abcdefabcdef" || body["tags"].(map[string]any)["email"] != "user@example.com" {
 		t.Errorf("request = %#v", body)
 	}
-	if user.UserID != "user-id" || !user.Active {
+	if user.UserID != "abcdefab-cdef-4abc-8def-abcdefabcdef" || !user.Active {
 		t.Errorf("user = %#v", user)
+	}
+}
+
+func TestCreatePartnerUserConfirmsResponse(t *testing.T) {
+	const id = "abcdefab-cdef-4abc-8def-abcdefabcdef"
+	const bearer = "synthetic-partner-token"
+	const valid = `{"user_id":"` + id + `","active":true,"tags":{"email":"user@example.com"}}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"confirmed", http.StatusCreated, valid},
+		{"wrong success status", http.StatusOK, valid},
+		{"no content", http.StatusNoContent, ""},
+		{"empty", http.StatusCreated, ""},
+		{"malformed", http.StatusCreated, `{"error":"` + bearer},
+		{"null", http.StatusCreated, "null"},
+		{"missing ID", http.StatusCreated, `{"active":true}`},
+		{"wrong ID", http.StatusCreated, `{"user_id":"` + bearer + `","active":true}`},
+		{"missing active", http.StatusCreated, `{"user_id":"` + id + `"}`},
+		{"null active", http.StatusCreated, `{"user_id":"` + id + `","active":null}`},
+		{"invalid active", http.StatusCreated, `{"user_id":"` + id + `","active":"true"}`},
+		{"inactive", http.StatusCreated, `{"user_id":"` + id + `","active":false}`},
+		{"denied", http.StatusForbidden, "denied " + bearer},
+		{"server error after possible commit", http.StatusInternalServerError, "readback failed " + bearer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				var req metering.CreatePartnerUserRequest
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v1/users" ||
+					r.Header.Get("Authorization") != "Bearer "+bearer ||
+					json.NewDecoder(r.Body).Decode(&req) != nil || req.UserID != " "+strings.ToUpper(id)+" " {
+					t.Error("unexpected account creation request")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client := metering.New(httpapi.New(server.URL, bearer, time.Second))
+			got, err := client.CreatePartnerUser(context.Background(), metering.CreatePartnerUserRequest{
+				UserID: " " + strings.ToUpper(id) + " ", Tags: map[string]any{"email": "user@example.com"},
+			})
+			if requests.Load() != 1 {
+				t.Fatalf("requests = %d, want exactly one", requests.Load())
+			}
+			if tc.name == "confirmed" {
+				if err != nil || got.UserID != id || !got.Active || got.Tags["email"] != "user@example.com" {
+					t.Fatalf("unexpected confirmed result: %#v, %v", got, err)
+				}
+				return
+			}
+			if err == nil || got.UserID != "" || strings.Contains(err.Error(), bearer) {
+				t.Fatal("creation returned an unconfirmed account or an unsafe diagnostic")
+			}
+			if tc.name == "denied" {
+				if !strings.Contains(err.Error(), "403: denied [redacted]") {
+					t.Fatal("the existing HTTP denial diagnostic was lost")
+				}
+				return
+			}
+			if !strings.Contains(err.Error(), "creation could not be confirmed") ||
+				!strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "before retrying") {
+				t.Fatalf("expected safe account reconciliation guidance, got %v", err)
+			}
+			if tc.status == http.StatusInternalServerError && !strings.Contains(err.Error(), "500: readback failed [redacted]") {
+				t.Fatal("the existing server error diagnostic was lost")
+			}
+		})
+	}
+}
+
+func TestCreatePartnerUserReconciliationDoesNotEchoBearer(t *testing.T) {
+	const id = "abcdefab-cdef-4abc-8def-abcdefabcdef"
+	const mixedID = "abcDEFab-Cdef-4abc-8def-abcdefABCdef"
+	for _, tc := range []struct {
+		name, requestedID, bearer string
+		omitID                    bool
+	}{
+		{"lowercase match", id, id, true},
+		{"uppercase match", strings.ToUpper(id), strings.ToUpper(id), true},
+		{"mixed-case credential", id, mixedID, true},
+		{"padded mixed-case identifier", " " + mixedID + " ", id, true},
+		{"case-folded credential substring", mixedID, "4ABC-8dEF", true},
+		{"UUID inside longer credential", id, "synthetic-" + mixedID + "-token", true},
+		{"ordinary UUID", strings.ToUpper(id), "synthetic-partner-token", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v1/users" ||
+					r.Header.Get("Authorization") != "Bearer "+tc.bearer {
+					t.Error("unexpected authenticated creation request")
+				}
+				w.WriteHeader(http.StatusCreated)
+			}))
+			defer server.Close()
+			client := metering.New(httpapi.New(server.URL, tc.bearer, time.Second))
+			_, err := client.CreatePartnerUser(context.Background(), metering.CreatePartnerUserRequest{UserID: tc.requestedID})
+			if err == nil || requests.Load() != 1 || !strings.Contains(err.Error(), "requested account UUID") {
+				t.Fatal("expected reconciliation guidance after one creation request")
+			}
+			diagnostic := strings.ToLower(err.Error())
+			if strings.Contains(diagnostic, strings.ToLower(tc.bearer)) {
+				t.Error("diagnostic exposed a configured bearer or its normalized form")
+			}
+			if strings.Contains(diagnostic, id) == tc.omitID {
+				t.Error("unexpected account identifier visibility in the diagnostic")
+			}
+		})
 	}
 }
 

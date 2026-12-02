@@ -63,12 +63,12 @@ func Redact(body []byte, secret string) []byte {
 	return []byte(strings.ReplaceAll(string(body), secret, "[redacted]"))
 }
 
-// redactCredentials removes the client's configured credentials — the
+// RedactCredentials removes the client's configured credentials — the
 // bearer token, the session cookie, and the cookie's value — from an error
 // body. For a quoted cookie value, the unquoted underlying value is also
 // redacted, since a server may echo either form. Status codes and other
 // error detail are preserved.
-func (client *Client) redactCredentials(body []byte) []byte {
+func (client *Client) RedactCredentials(body []byte) []byte {
 	client.mu.RLock()
 	cookie := client.cookie
 	client.mu.RUnlock()
@@ -81,6 +81,28 @@ func (client *Client) redactCredentials(body []byte) []byte {
 		}
 	}
 	return body
+}
+
+// CredentialsOverlapIdentifier checks whether diagnostic output of an identifier
+// would disclose credential material even after trimming and case folding.
+func (client *Client) CredentialsOverlapIdentifier(identifier string, configuredBearers ...string) bool {
+	identifier = strings.ToLower(strings.TrimSpace(identifier))
+	if identifier == "" {
+		return false
+	}
+
+	client.mu.RLock()
+	cookie := client.cookie
+	client.mu.RUnlock()
+	_, cookieValue, _ := strings.Cut(cookie, "=")
+	credentials := append([]string{client.token, cookie, strings.Trim(cookieValue, `"`)}, configuredBearers...)
+	for _, credential := range credentials {
+		normalized := strings.ToLower(strings.TrimSpace(credential))
+		if normalized != "" && (strings.Contains(identifier, normalized) || strings.Contains(normalized, identifier)) {
+			return true
+		}
+	}
+	return false
 }
 
 var (
@@ -442,7 +464,7 @@ func (client *Client) Do(ctx context.Context, request Request) (Response, error)
 			Method:     request.Method,
 			StatusCode: httpResponse.StatusCode,
 			Path:       request.Path,
-			Body:       client.redactCredentials(response.Body),
+			Body:       client.RedactCredentials(response.Body),
 		}
 	}
 	return response, nil

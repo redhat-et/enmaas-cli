@@ -25,21 +25,158 @@ func TestUsersCreateCommand(t *testing.T) {
 			t.Errorf("path = %q", request.URL.Path)
 		}
 		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true,"tags":{"email":"user@example.com"}}`))
+		_, _ = writer.Write([]byte(`{"user_id":"abcdefab-cdef-4abc-8def-abcdefabcdef","active":true,"tags":{"email":"user@example.com"}}`))
 	}))
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
 	command := cli.NewRootCommand(&stdout, &stderr)
-	command.SetArgs([]string{"--server", server.URL, "--token", "user-token", "users", "create", "--user-id", "user-id", "--email", "user@example.com", "--first-name", "Given", "--last-name", "Family"})
+	command.SetArgs([]string{"--server", server.URL, "--token", "user-token", "users", "create", "--user-id", "abcdefab-cdef-4abc-8def-abcdefabcdef", "--email", "user@example.com", "--first-name", "Given", "--last-name", "Family"})
 	if err := command.Execute(); err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	if !strings.Contains(stdout.String(), "user-id") || !strings.Contains(stdout.String(), "user@example.com") {
+	if !strings.Contains(stdout.String(), "abcdefab-cdef-4abc-8def-abcdefabcdef") || !strings.Contains(stdout.String(), "user@example.com") {
 		t.Errorf("output = %q", stdout.String())
 	}
 	if strings.Contains(stdout.String(), "user-token") {
 		t.Error("output leaked token")
+	}
+}
+
+func TestUsersCreateCommandRejectsUnconfirmedCreation(t *testing.T) {
+	const id = "abcdefab-cdef-4abc-8def-abcdefabcdef"
+	const bearer = "synthetic-partner-token"
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v1/users" ||
+			r.Header.Get("Authorization") != "Bearer "+bearer {
+			t.Error("unexpected creation request")
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"user_id":"`+bearer+`","active":true}`)
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--token", bearer, "users", "create", "--user-id", id, "--email", "user@example.com", "--json"})
+	err := command.Execute()
+	if err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "before retrying") ||
+		strings.Contains(err.Error()+stderr.String(), bearer) || stdout.Len() != 0 || requests.Load() != 1 {
+		t.Fatal("expected safe reconciliation, no success output, and exactly one creation request")
+	}
+}
+
+func TestUsersCreateCommandReconciliationCredentialPrecedence(t *testing.T) {
+	const id = "abcdefab-cdef-4abc-8def-abcdefabcdef"
+	const ordinaryCredential = "synthetic-partner-token"
+	const mixedID = "abcDEFab-Cdef-4abc-8def-abcdefABCdef"
+	upperID := strings.ToUpper(id)
+	for _, tc := range []struct {
+		name, environment, flag, wantBearer string
+		useFlag, omitID                     bool
+	}{
+		{"environment token", upperID, "", upperID, false, true},
+		{"flag token overrides environment", ordinaryCredential, mixedID, mixedID, true, true},
+		{"overridden environment still protected", mixedID, ordinaryCredential, ordinaryCredential, true, true},
+		{"explicit empty flag still protects environment", upperID, "", "", true, true},
+		{"ordinary UUID with overriding token", ordinaryCredential, "synthetic-override-token", "synthetic-override-token", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ENMAAS_TOKEN", tc.environment)
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				wantAuth := ""
+				if tc.wantBearer != "" {
+					wantAuth = "Bearer " + tc.wantBearer
+				}
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v1/users" ||
+					r.Header.Get("Authorization") != wantAuth {
+					t.Error("unexpected creation request or credential precedence")
+				}
+				w.WriteHeader(http.StatusCreated)
+			}))
+			defer server.Close()
+
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			args := []string{"--server", server.URL, "users", "create", "--user-id", upperID, "--email", "user@example.com", "--json"}
+			if tc.useFlag {
+				args = append(args, "--token", tc.flag)
+			}
+			command.SetArgs(args)
+			err := command.Execute()
+			if err == nil || stdout.Len() != 0 || requests.Load() != 1 ||
+				!strings.Contains(err.Error(), "requested account UUID") {
+				t.Fatal("expected reconciliation after one creation request and no success output")
+			}
+			diagnostic := strings.ToLower(err.Error() + stderr.String() + stdout.String())
+			for _, credential := range []string{tc.environment, tc.flag} {
+				if credential != "" && strings.Contains(diagnostic, strings.ToLower(credential)) {
+					t.Error("output exposed a configured credential or its normalized form")
+				}
+			}
+			if strings.Contains(diagnostic, id) == tc.omitID {
+				t.Error("unexpected account identifier visibility in the diagnostic")
+			}
+		})
+	}
+}
+
+func TestUsersBulkCreateStopsAtUnconfirmedAccount(t *testing.T) {
+	for _, confirmed := range []int{0, 1} {
+		t.Run(fmt.Sprintf("after %d confirmed", confirmed), func(t *testing.T) {
+			userIDs := make(chan string, 3)
+			var accounts atomic.Int32
+			userServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					UserID string `json:"user_id"`
+				}
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v1/users" ||
+					json.NewDecoder(r.Body).Decode(&body) != nil || body.UserID == "" {
+					t.Error("unexpected account creation request")
+				}
+				userIDs <- body.UserID
+				index := accounts.Add(1)
+				w.WriteHeader(http.StatusCreated)
+				if index <= int32(confirmed) {
+					_, _ = fmt.Fprintf(w, `{"user_id":%q,"active":true}`, body.UserID)
+				}
+			}))
+			defer userServer.Close()
+			var keys atomic.Int32
+			keyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				keys.Add(1)
+				var body struct {
+					Name string `json:"name"`
+				}
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/v1/api-keys" ||
+					json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("unexpected key creation request")
+				}
+				_, _ = fmt.Fprintf(w, `{"id":"synthetic-key-id","key":"synthetic-secret","name":%q}`, body.Name)
+			}))
+			defer keyServer.Close()
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			command.SetArgs([]string{"--server", userServer.URL, "--token", "synthetic-partner-token",
+				"users", "bulk-create", "--count", "3", "--create-keys", "--maas-server", keyServer.URL,
+				"--maas-username", "synthetic-user", "--maas-groups", "GE", "--json"})
+			err := command.Execute()
+			if accounts.Load() != int32(confirmed+1) || keys.Load() != int32(confirmed) {
+				t.Fatalf("request counts = %d accounts, %d keys; want %d accounts, %d keys", accounts.Load(), keys.Load(), confirmed+1, confirmed)
+			}
+			for i := 0; i < confirmed; i++ {
+				<-userIDs
+			}
+			unconfirmedID := <-userIDs
+			want := fmt.Sprintf("created_users=%d created_keys=%d", confirmed, confirmed)
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), unconfirmedID) ||
+				stdout.Len() != 0 || strings.Contains(err.Error()+stderr.String(), "synthetic-secret") {
+				t.Fatal("expected confirmed counts and safe reconciliation, with no success output")
+			}
+		})
 	}
 }
 
@@ -48,8 +185,7 @@ func TestUsersBulkCreateCommandCreatesKeys(t *testing.T) {
 	var keyExpiresIn string
 	userServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		users.Add(1)
-		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true}`))
+		respondWithCreatedPartner(t, writer, request)
 	}))
 	defer userServer.Close()
 	keyServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -166,13 +302,6 @@ func TestUsersBulkCreateCommandWithoutKeys(t *testing.T) {
 	}
 }
 
-// TestUsersBulkCreateCommandPartialFailure characterizes the existing
-// failure semantics of bulk creation: the command stops at the first failed
-// creation and returns the error, while users created before the failure
-// persist server-side with no CLI report of them — reconciliation is an
-// external operational procedure. This documents current behaviour for
-// qualification planning; it is not an endorsement of partial persistence
-// or aggregate-only reporting as long-term product requirements.
 func TestUsersBulkCreateCommandPartialFailure(t *testing.T) {
 	var requests int
 	var persisted []string
@@ -212,6 +341,9 @@ func TestUsersBulkCreateCommandPartialFailure(t *testing.T) {
 	}
 	if len(persisted) != 1 {
 		t.Fatalf("persisted creations = %d, want the first creation accounted for by the fixture", len(persisted))
+	}
+	if !strings.Contains(err.Error(), "created_users=1 created_keys=0") {
+		t.Errorf("error did not report confirmed progress: %v", err)
 	}
 	if strings.Contains(stdout.String(), "created_users") {
 		t.Errorf("output reported an aggregate result on failure: %q", stdout.String())
@@ -894,8 +1026,7 @@ func TestUsersBulkCreateCommandWithPrivateCA(t *testing.T) {
 			t.Error("user creation did not use TLS")
 		}
 		users.Add(1)
-		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true}`))
+		respondWithCreatedPartner(t, writer, request)
 	}))
 	keyServer := startTLSServer(t, authority.issueLoopback(t), http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.TLS == nil {
@@ -944,8 +1075,7 @@ func TestUsersCreateCommandRetainsBearerAuthentication(t *testing.T) {
 			t.Errorf("path = %q", request.URL.Path)
 		}
 		authorization = request.Header.Get("Authorization")
-		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true,"tags":{"email":"user@example.com"}}`))
+		respondWithCreatedPartner(t, writer, request)
 	}))
 	defer server.Close()
 
@@ -1130,12 +1260,10 @@ func TestFlagOnlyMutationsRejectUnexpectedArgs(t *testing.T) {
 		},
 		{
 			name: "users create", method: http.MethodPost, path: "/api/v1/users",
-			body: `{"user_id":"fixture-user-id","active":true}`,
 			args: []string{"users", "create", "--email", "fixture@example.com"},
 		},
 		{
 			name: "users bulk-create", method: http.MethodPost, path: "/api/v1/users",
-			body: `{"user_id":"fixture-user-id","active":true}`,
 			args: []string{"users", "bulk-create", "--count", "1"},
 		},
 		{
@@ -1150,6 +1278,10 @@ func TestFlagOnlyMutationsRejectUnexpectedArgs(t *testing.T) {
 				requests.Add(1)
 				if request.Method != tc.method || request.URL.Path != tc.path {
 					t.Errorf("request = %s %s, want %s %s", request.Method, request.URL.Path, tc.method, tc.path)
+				}
+				if tc.path == "/api/v1/users" {
+					respondWithCreatedPartner(t, writer, request)
+					return
 				}
 				_, _ = io.WriteString(writer, tc.body)
 			}))
@@ -1215,4 +1347,18 @@ func TestUsersLifecycleRejectsUnconfirmedResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func respondWithCreatedPartner(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	var body struct {
+		UserID string `json:"user_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || uuid.Validate(body.UserID) != nil {
+		t.Error("expected a valid account UUID in the creation request")
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	_, _ = fmt.Fprintf(w, `{"user_id":%q,"active":true}`, body.UserID)
 }

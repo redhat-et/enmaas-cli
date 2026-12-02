@@ -28,7 +28,7 @@ func newQuotaMeCommand() *cobra.Command {
 		Use:     "me",
 		Short:   "Read your monthly quota",
 		Long:    "Read the authenticated caller's monthly dollar and token quota. The caller is determined by the API key used to log in; this command takes no arguments.",
-		Example: "  enmaas quota me --token $ENMAAS_TOKEN",
+		Example: "  enmaas quota me --json",
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			client, err := quotaClient(command)
