@@ -40,6 +40,13 @@ synthetic subprocesses and loopback fixtures:
 go test -tags functional ./tests -run '^TestFunctionalOffline' -count=1
 ```
 
+The Praxis HTTP/2 catalog fixture runs under `TestCompiledCLI` in
+`make test-compiled`, `make test-all` and exact-candidate verification. It
+uses the executable selected by the compiled test harness. To run the
+same fixture with the offline functional selector above, run `make build`
+first and set `ENMAAS_BIN="$PWD/dist/enmaas"` for the test command. Both
+paths use a loopback TLS listener and synthetic key files.
+
 ## Verify an exact candidate executable
 
 Build and check the checksum manifest using the

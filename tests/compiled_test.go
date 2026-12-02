@@ -113,6 +113,9 @@ func TestCompiledCLI(t *testing.T) {
 		}
 	})
 	t.Run("gateway tracing guard", testCompiledGatewayTracingGuard)
+	t.Run("gateway catalog", func(t *testing.T) {
+		testGatewayCatalog(t, compiledBinary)
+	})
 
 	t.Run("short and long help", func(t *testing.T) {
 		shortHelp := runCompiledCLI(t, "-h")
