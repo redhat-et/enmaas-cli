@@ -13,7 +13,12 @@ import (
 
 func meteringClient(command *cobra.Command) *metering.Client {
 	options := RootOptionsFromCommand(command)
-	return metering.New(httpapi.New(options.Server, options.Token, options.Timeout))
+	return metering.New(httpapi.NewWithCACertPool(options.Server, options.Token, options.Timeout, caCertPool(command)))
+}
+
+func healthClient(command *cobra.Command) *metering.Client {
+	options := RootOptionsFromCommand(command)
+	return metering.New(httpapi.NewWithCACertPool(options.Server, "", options.Timeout, caCertPool(command)))
 }
 
 func newHealthCommand() *cobra.Command {
@@ -24,7 +29,7 @@ func newHealthCommand() *cobra.Command {
 		Example: "  enmaas health\n" +
 			"  enmaas --json health",
 		RunE: func(command *cobra.Command, args []string) error {
-			health, err := meteringClient(command).Health(command.Context())
+			health, err := healthClient(command).Health(command.Context())
 			if err != nil {
 				return err
 			}
@@ -48,7 +53,7 @@ func newReadyCommand() *cobra.Command {
 		Long:    "Check whether the EnMaaS metering service is ready to serve requests.",
 		Example: "  enmaas ready",
 		RunE: func(command *cobra.Command, args []string) error {
-			health, err := meteringClient(command).Ready(command.Context())
+			health, err := healthClient(command).Ready(command.Context())
 			if err != nil {
 				return err
 			}

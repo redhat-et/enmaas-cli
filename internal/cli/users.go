@@ -95,7 +95,10 @@ func newUsersBulkCreateCommand() *cobra.Command {
 			users := meteringClient(command)
 			var keys *apikeys.Client
 			if createKeys {
-				keys = apikeys.New(httpapi.New(maasServer, "", RootOptionsFromCommand(command).Timeout), apikeys.Identity{
+				if err := validateServiceURL(maasServer); err != nil {
+					return fmt.Errorf("--maas-server: %w", err)
+				}
+				keys = apikeys.New(httpapi.NewWithCACertPool(maasServer, "", RootOptionsFromCommand(command).Timeout, caCertPool(command)), apikeys.Identity{
 					Username: maasUsername,
 					Groups:   maasGroups,
 				})

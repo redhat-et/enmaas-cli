@@ -121,3 +121,51 @@ func TestModelsAndPolicyCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthAndReadyOmitBearerCredentials(t *testing.T) {
+	var authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		authorization = request.Header.Get("Authorization")
+		_, _ = writer.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	for _, name := range []string{"health", "ready"} {
+		t.Run("explicit --token with "+name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			command.SetArgs([]string{"--server", server.URL, "--token", "sk-explicit-token", name})
+			if err := command.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if authorization != "" {
+				t.Errorf("%s sent Authorization %q to an unauthenticated endpoint", name, authorization)
+			}
+		})
+	}
+
+	t.Run("environment token with health", func(t *testing.T) {
+		t.Setenv("ENMAAS_TOKEN", "sk-env-token")
+		var stdout, stderr bytes.Buffer
+		command := cli.NewRootCommand(&stdout, &stderr)
+		command.SetArgs([]string{"--server", server.URL, "health"})
+		if err := command.Execute(); err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+		if authorization != "" {
+			t.Errorf("health sent Authorization %q to an unauthenticated endpoint", authorization)
+		}
+	})
+
+	t.Run("partner operations retain the bearer token", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		command := cli.NewRootCommand(&stdout, &stderr)
+		command.SetArgs([]string{"--server", server.URL, "--token", "sk-partner-token", "models", "list"})
+		if err := command.Execute(); err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+		if authorization != "Bearer sk-partner-token" {
+			t.Errorf("Authorization = %q, want the partner bearer token", authorization)
+		}
+	})
+}

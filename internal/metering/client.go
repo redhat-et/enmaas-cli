@@ -3,6 +3,7 @@ package metering
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -191,11 +192,23 @@ type userUsageSummary struct {
 }
 
 type Client struct {
-	transport *httpapi.Client
+	transport        *httpapi.Client
+	origin           string
+	originConfigured bool
 }
 
 func New(transport *httpapi.Client) *Client {
 	return &Client{transport: transport}
+}
+
+// SetOrigin configures the public management origin sent as the Origin
+// header on the login request and on session-authenticated quota mutations.
+// A configured value replaces the automatic same-origin headers. An empty
+// value disables them without sending an Origin header.
+func (client *Client) SetOrigin(origin string) {
+	client.origin = origin
+	client.originConfigured = true
+	client.transport.SetSameOrigin(false)
 }
 
 func decode[T any](response httpapi.Response) (T, error) {
@@ -282,24 +295,100 @@ func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartn
 }
 
 func (client *Client) LoginWithAPIKey(ctx context.Context, apiKey string) error {
-	client.transport.EnableSameOrigin()
-	response, err := client.transport.Do(ctx, httpapi.Request{
+	client.transport.SetSameOrigin(!client.originConfigured)
+	request := httpapi.Request{
 		Method:           http.MethodPost,
 		Path:             "/login",
 		Form:             url.Values{"api_key": {apiKey}},
 		DisableRedirects: true,
 		SuccessStatuses:  []int{http.StatusOK, http.StatusFound},
-	})
+	}
+	if client.origin != "" {
+		request.Headers = map[string]string{"Origin": client.origin}
+	}
+	response, err := client.transport.Do(ctx, request)
 	if err != nil {
+		var apiError httpapi.APIError
+		if errors.As(err, &apiError) {
+			apiError.Body = httpapi.Redact(apiError.Body, apiKey)
+			return apiError
+		}
 		return err
 	}
-	setCookie := response.Headers.Get("Set-Cookie")
-	if setCookie == "" {
-		return fmt.Errorf("login response did not set a session cookie")
+	cookie, found := sessionCookie(response.Headers)
+	if !found {
+		return fmt.Errorf("login response did not set a %s session cookie", sessionCookieName)
 	}
-	cookie, _, _ := strings.Cut(setCookie, ";")
-	client.transport.SetCookie(cookie)
+	// Serialize through the standard library so the outgoing Cookie header
+	// matches http.Request.AddCookie: values containing spaces or commas
+	// are quoted, and only the name and value are transmitted — Set-Cookie
+	// attributes such as Path, Expires, Max-Age, HttpOnly, and Secure are
+	// never forwarded.
+	scratch := &http.Request{Header: make(http.Header)}
+	scratch.AddCookie(cookie)
+	client.transport.SetCookie(scratch.Header.Get("Cookie"))
 	return nil
+}
+
+// sessionCookieName is the session cookie set by both pinned metering
+// services on a successful API-key login.
+const sessionCookieName = "metering_session"
+
+// sessionCookie selects the metering session cookie from every Set-Cookie
+// header using the standard-library parser, independent of the ordering an
+// ingress or reverse proxy may impose. The first occurrence of the session
+// cookie wins; a selected session cookie that is empty, malformed, or
+// marked for deletion fails the login rather than falling through to a
+// later one. The parsed cookie is returned so the outgoing Cookie header
+// can be serialized with the standard library.
+func sessionCookie(headers http.Header) (*http.Cookie, bool) {
+	for _, raw := range headers.Values("Set-Cookie") {
+		cookie, err := http.ParseSetCookie(raw)
+		if err != nil || cookie == nil {
+			// A header the standard parser rejects cannot be trusted. If
+			// its name field is the session cookie, fail the login rather
+			// than falling through to a later Set-Cookie header.
+			if setCookieName(raw) == sessionCookieName {
+				return nil, false
+			}
+			continue
+		}
+		if cookie.Name != sessionCookieName {
+			continue
+		}
+		if !sessionCookieUsable(cookie) {
+			return nil, false
+		}
+		return cookie, true
+	}
+	return nil, false
+}
+
+// setCookieName returns the name field of a raw Set-Cookie header using
+// the same first-attribute split as the standard parser. It is only used
+// to decide whether a rejected header targeted the session cookie.
+func setCookieName(raw string) string {
+	attribute, _, _ := strings.Cut(raw, ";")
+	name, _, _ := strings.Cut(strings.TrimSpace(attribute), "=")
+	return strings.TrimSpace(name)
+}
+
+// sessionCookieUsable reports whether the selected session cookie holds a
+// usable value: non-empty and not marked for expiry. A parsed negative
+// MaxAge is a deletion instruction; a positive MaxAge takes precedence over
+// Expires per RFC 6265; when MaxAge is unspecified, a valid Expires in the
+// past expires the cookie.
+func sessionCookieUsable(cookie *http.Cookie) bool {
+	if cookie.Value == "" {
+		return false
+	}
+	if cookie.MaxAge < 0 {
+		return false
+	}
+	if cookie.MaxAge == 0 && !cookie.Expires.IsZero() && cookie.Expires.Before(time.Now()) {
+		return false
+	}
+	return true
 }
 
 func (client *Client) ProvisionLogin(ctx context.Context, request LoginProvision) (ManagedPartnerUser, error) {
@@ -357,6 +446,9 @@ func (client *Client) ListPartnerUsers(ctx context.Context, limit, offset int, i
 func (client *Client) GetQuotaPolicy(ctx context.Context) (QuotaPolicy, error) {
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodGet, Path: "/api/v1/admin/safety-net",
+		// Session-authenticated requests never follow redirects: the
+		// session cookie must not reach another destination.
+		DisableRedirects: true,
 	})
 	if err != nil {
 		return QuotaPolicy{}, err
@@ -365,9 +457,17 @@ func (client *Client) GetQuotaPolicy(ctx context.Context) (QuotaPolicy, error) {
 }
 
 func (client *Client) SetQuotaPolicy(ctx context.Context, update QuotaPolicyUpdate) (QuotaPolicy, error) {
-	response, err := client.transport.Do(ctx, httpapi.Request{
+	request := httpapi.Request{
 		Method: http.MethodPut, Path: "/api/v1/admin/safety-net", Body: update,
-	})
+		// Session-authenticated requests never follow redirects: the
+		// session cookie and the Origin header must not reach another
+		// destination.
+		DisableRedirects: true,
+	}
+	if client.origin != "" {
+		request.Headers = map[string]string{"Origin": client.origin}
+	}
+	response, err := client.transport.Do(ctx, request)
 	if err != nil {
 		return QuotaPolicy{}, err
 	}
@@ -378,6 +478,9 @@ func (client *Client) UserQuota(ctx context.Context) (UserQuota, error) {
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodGet,
 		Path:   "/api/v1/me/usage/summary",
+		// Session-authenticated requests never follow redirects: the
+		// session cookie must not reach another destination.
+		DisableRedirects: true,
 	})
 	if err != nil {
 		return UserQuota{}, err

@@ -6,26 +6,67 @@
 
 | Flag | Environment variable | Description |
 |---|---|---|
-| `--server` | `ENMAAS_SERVER` | API server URL. Defaults to `http://localhost:8080`. |
+| `--server` | `ENMAAS_SERVER` | HTTP or HTTPS service base URL. Base paths are supported. User information, query strings, and fragments are rejected. Defaults to `http://localhost:8080`. |
 | `--token` | `ENMAAS_TOKEN` | Bearer token or complete API key, depending on the command. |
 | `--username` | `ENMAAS_USERNAME` | Trusted caller identity sent as `X-MaaS-Username`. |
 | `--groups` | `ENMAAS_GROUPS` | Comma-separated caller groups sent as `X-MaaS-Group`. |
 | `--tenant` | `ENMAAS_TENANT` | Tenant sent as `X-MaaS-Tenant`. |
-| `--timeout` | none | API request timeout. Defaults to `30s`. |
+| `--origin` | `ENMAAS_ORIGIN` | Public management origin sent as the `Origin` header on session-authenticated requests. Optional; see below. |
+| `--ca-file` | `ENMAAS_CA_FILE` | PEM file of certificate authorities that supplement system trust for HTTPS requests. Optional; see below. |
+| `--timeout` | `ENMAAS_TIMEOUT` | API request timeout. Defaults to `30s`. Invalid, zero, or negative environment durations are rejected before any request; an explicit flag overrides the environment value. |
 | `--json` | none | Emit stable JSON. |
-| `--color` | none | ANSI color mode: `auto`, `always`, or `never`. |
+| `--color` | none | Color mode: `auto`, `always`, or `never`. Accepted and validated; color output is not yet implemented. |
 | `-h`, `--help` | none | Show help for a command. |
 | `-v`, `--version` | none | Show the CLI version. |
 
 ## Authentication and servers
 
-- `health` and `ready` require no authentication.
-- `keys` commands use trusted identity headers and point `--server` at the MaaS API.
-- `quota me` uses `--token` as the caller's complete API key, establishes a dashboard session, and can read only that caller's effective quota.
-- `quota get` and `quota set` use `--token` as a complete API key, establish a dashboard session, and require an account authorized to administer the global quota policy.
-- `usage`, `models`, and `policy` commands use service bearer tokens and point `--server` at the metering service.
-- `users` commands use the user-management bearer token and point `--server` at the metering service.
-- `users bulk-create --create-keys` additionally uses `--maas-server`, `--maas-username`, and `--maas-groups` to create keys through the MaaS API.
+Explicit flags override environment variables. Choose the approved service
+endpoint and the credential for the operation.
+
+| Commands | Server and credential |
+|---|---|
+| `health`, `ready` | PriceTag metering endpoint. The CLI sends no bearer. |
+| `keys create/list/get/revoke/config` | Approved MaaS endpoint. The CLI sends configured trusted caller headers and omits bearer credentials. |
+| `keys validate` | Internal MaaS endpoint. Supply a complete key through `--key-file` or `--key`. The key is sent in the request body. Prefer a restricted file. |
+| `usage user/report` | PriceTag usage-report bearer. |
+| `models list` | PriceTag model-catalog bearer. |
+| `policy decide` | PriceTag internal policy bearer. The decision may write an audit record. |
+| `users create/list/bulk-create/deactivate/reactivate` | PriceTag partner user-management bearer. |
+| `users provision` | PriceTag management operator bearer. Route registration and access depend on the deployment. |
+| `quota me/get/set` | PriceTag management endpoint. Submit the caller's complete API key once in the login form. The CLI uses the returned session cookie for subsequent requests. |
+
+Use trusted MaaS identity headers through an approved private interface.
+The CLI requires both `--username` and `--groups` for creation, and a
+username for list, get and revoke. The backend can require extra identity
+headers. For example, the qualified single-server contracts require groups
+for authenticated key operations, including config. For optional synthetic
+key creation, `users bulk-create --create-keys` uses the separate
+`--maas-server`, `--maas-username` and `--maas-groups` settings.
+
+Load credentials into the intended invocation's `ENMAAS_TOKEN` environment
+when possible. Keep credential-bearing stdout, including direct key creation,
+out of logs. CLI diagnostics redact known submitted credentials on the
+relevant error paths. Go HTTP/2 diagnostic tracing can write request headers
+outside this redaction path. Keep it disabled for credentialed commands.
+
+For a private CA, pass a PEM bundle of trusted public certificates through
+`--ca-file` or `ENMAAS_CA_FILE`. The bundle supplements system trust.
+Invalid CA files fail before requests. HTTPS verifies certificate trust,
+hostnames and expiry, including the secondary MaaS connection in
+`users bulk-create --create-keys`.
+
+Set `--origin` for deployments that enforce a management Origin on session
+requests. Supply the approved HTTP(S) origin without a path, query, fragment
+or user information. It can differ from `--server` when using a tunnel.
+The CLI sends an explicit Origin verbatim on session login and quota mutation.
+With neither `--origin` nor `ENMAAS_ORIGIN` set, quota login and subsequent
+session requests use the server's scheme and host as Origin and send
+`Sec-Fetch-Site: same-origin`. An explicitly empty flag or environment value
+suppresses both automatic headers.
+
+Redirects, where allowed, stay within the original scheme, host and port.
+Quota sessions reject redirects.
 
 ## Command reference
 

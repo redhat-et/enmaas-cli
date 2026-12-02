@@ -3,8 +3,11 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -204,5 +207,79 @@ func TestQuotaSetCommand(t *testing.T) {
 	}
 	if policy.DefaultMonthlyUSD != 100 {
 		t.Errorf("policy = %#v", policy)
+	}
+}
+
+func TestUsersBulkCreateCommandWithPrivateCA(t *testing.T) {
+	authority := newTestCertificateAuthority(t, "Test Root CA")
+	var users, keys atomic.Int32
+	userServer := startTLSServer(t, authority.issueLoopback(t), http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.TLS == nil {
+			t.Error("user creation did not use TLS")
+		}
+		users.Add(1)
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true}`))
+	}))
+	keyServer := startTLSServer(t, authority.issueLoopback(t), http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.TLS == nil {
+			t.Error("key creation did not use TLS")
+		}
+		keys.Add(1)
+		body, _ := io.ReadAll(request.Body)
+		var createRequest struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(body, &createRequest)
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = writer.Write([]byte(fmt.Sprintf(`{"key":"sk-oai-secret","keyPrefix":"sk-oai-prefix","id":"key-id","name":%q,"subscription":"","createdAt":"2026-11-21T12:00:00Z","ephemeral":false}`, createRequest.Name)))
+	}))
+	caFile := authority.writePEM(t, "ca.pem")
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", userServer.URL, "--ca-file", caFile, "users", "bulk-create", "--count", "1", "--create-keys", "--maas-server", keyServer.URL, "--maas-username", "admin@example.com", "--maas-groups", "GE"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if users.Load() != 1 || keys.Load() != 1 {
+		t.Errorf("created users = %d, keys = %d, want 1 and 1 over TLS", users.Load(), keys.Load())
+	}
+
+	users.Store(0)
+	keys.Store(0)
+	stdout.Reset()
+	stderr.Reset()
+	command = cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", userServer.URL, "--ca-file", filepath.Join(t.TempDir(), "missing.pem"), "users", "bulk-create", "--count", "1", "--create-keys", "--maas-server", keyServer.URL, "--maas-username", "admin@example.com", "--maas-groups", "GE"})
+	err := command.Execute()
+	if err == nil || !strings.Contains(err.Error(), "CA certificate file") {
+		t.Fatalf("Execute() error = %v, want a CA certificate file error", err)
+	}
+	if users.Load() != 0 || keys.Load() != 0 {
+		t.Errorf("invalid CA configuration reached the services: users = %d, keys = %d", users.Load(), keys.Load())
+	}
+}
+
+func TestUsersCreateCommandRetainsBearerAuthentication(t *testing.T) {
+	var authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/v1/users" {
+			t.Errorf("path = %q", request.URL.Path)
+		}
+		authorization = request.Header.Get("Authorization")
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = writer.Write([]byte(`{"user_id":"user-id","active":true,"tags":{"email":"user@example.com"}}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--token", "user-token", "users", "create", "--email", "user@example.com"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if authorization != "Bearer user-token" {
+		t.Errorf("Authorization = %q, want the partner bearer token", authorization)
 	}
 }

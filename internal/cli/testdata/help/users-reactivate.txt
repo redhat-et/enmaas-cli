@@ -10,9 +10,11 @@ Flags:
   -h, --help   help for reactivate
 
 Global Flags:
+      --ca-file string     PEM file of certificate authorities that supplement system trust
       --color string       when to emit ANSI color: auto, always, or never (default "auto")
       --groups strings     caller groups sent as X-MaaS-Group
       --json               output stable JSON
+      --origin string      public management origin sent as the Origin header on session-authenticated requests
       --server string      EnMaaS API server URL (default "http://localhost:8080")
       --tenant string      tenant sent as X-MaaS-Tenant
       --timeout duration   API request timeout (default 30s)

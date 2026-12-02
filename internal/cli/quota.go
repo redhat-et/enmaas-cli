@@ -2,12 +2,13 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"time"
 
-	"github.com/spf13/cobra"
-
+	"github.com/rcook/enmaas-cli/internal/httpapi"
 	"github.com/rcook/enmaas-cli/internal/metering"
+	"github.com/spf13/cobra"
 )
 
 func newQuotaCommand() *cobra.Command {
@@ -102,7 +103,16 @@ func quotaClient(command *cobra.Command) (*metering.Client, error) {
 	if options.Token == "" {
 		return nil, fmt.Errorf("--token or ENMAAS_TOKEN is required for quota administration")
 	}
-	client := meteringClient(command)
+	// Quota sessions authenticate with the API key in the login form and the
+	// session cookie afterwards; both platform contracts ignore bearer
+	// headers on these routes, so the transport is built without one to keep
+	// the API key out of every post-login request.
+	client := metering.New(httpapi.NewWithCACertPool(options.Server, "", options.Timeout, caCertPool(command)))
+	// An explicit empty Origin keeps the opt-out from automatic session
+	// headers, including when an empty flag overrides the environment.
+	if _, configured := os.LookupEnv("ENMAAS_ORIGIN"); configured || command.Flags().Changed("origin") {
+		client.SetOrigin(options.Origin)
+	}
 	if err := client.LoginWithAPIKey(command.Context(), options.Token); err != nil {
 		return nil, err
 	}

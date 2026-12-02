@@ -155,3 +155,88 @@ func TestKeysGetRevokeAndValidateCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestKeysCommandsDoNotSendOrigin(t *testing.T) {
+	var createOrigin string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/v1/api-keys" {
+			t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		createOrigin = request.Header.Get("Origin")
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = writer.Write([]byte(`{"key":"sk-oai-secret","keyPrefix":"sk-oai-prefix","id":"key-id","name":"dev","subscription":"","createdAt":"2026-11-21T12:00:00Z","ephemeral":false}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--username", "user@example.com", "--groups", "GE", "--origin", "https://gateway.example.com:8443", "keys", "create", "--name", "dev"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if createOrigin != "" {
+		t.Errorf("keys create sent Origin %q, want none", createOrigin)
+	}
+}
+
+func TestKeysCreateCommandWithPrivateCA(t *testing.T) {
+	authority := newTestCertificateAuthority(t, "Test Root CA")
+	var overTLS bool
+	var identityUsername string
+	server := startTLSServer(t, authority.issueLoopback(t), http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/v1/api-keys" {
+			t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		overTLS = request.TLS != nil
+		identityUsername = request.Header.Get("X-MaaS-Username")
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = writer.Write([]byte(`{"key":"sk-oai-secret","keyPrefix":"sk-oai-prefix","id":"key-id","name":"dev","subscription":"","createdAt":"2026-11-21T12:00:00Z","ephemeral":false}`))
+	}))
+	caFile := authority.writePEM(t, "ca.pem")
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--username", "user@example.com", "--groups", "GE", "--ca-file", caFile, "keys", "create", "--name", "dev"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if !overTLS {
+		t.Error("keys create did not use TLS")
+	}
+	if identityUsername != "user@example.com" {
+		t.Errorf("X-MaaS-Username = %q, want the configured identity over TLS", identityUsername)
+	}
+}
+
+func TestKeysCommandsOmitBearerAuthentication(t *testing.T) {
+	var authorization, identityUsername string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/v1/api-keys" {
+			t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		authorization = request.Header.Get("Authorization")
+		identityUsername = request.Header.Get("X-MaaS-Username")
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = writer.Write([]byte(`{"key":"sk-oai-secret","keyPrefix":"sk-oai-prefix","id":"key-id","name":"dev","subscription":"","createdAt":"2026-11-21T12:00:00Z","ephemeral":false}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--username", "user@example.com", "--groups", "GE", "--token", "sk-exported-token", "keys", "create", "--name", "dev"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if authorization != "" {
+		t.Errorf("keys create sent Authorization %q, want none: the key service authenticates with trusted identity headers", authorization)
+	}
+	if identityUsername != "user@example.com" {
+		t.Errorf("X-MaaS-Username = %q, want the configured identity", identityUsername)
+	}
+}

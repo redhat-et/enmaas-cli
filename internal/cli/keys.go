@@ -14,8 +14,12 @@ import (
 
 func apiKeyClient(command *cobra.Command) *apikeys.Client {
 	options := RootOptionsFromCommand(command)
+	// The key service authenticates with trusted identity headers on both
+	// deployment targets, and the single-server fork rejects API-key bearer
+	// headers on key creation, so the transport is built without a bearer
+	// token even when one is configured.
 	return apikeys.New(
-		httpapi.New(options.Server, options.Token, options.Timeout),
+		httpapi.NewWithCACertPool(options.Server, "", options.Timeout, caCertPool(command)),
 		apikeys.Identity{Username: options.Username, Groups: options.Groups, Tenant: options.Tenant},
 	)
 }
