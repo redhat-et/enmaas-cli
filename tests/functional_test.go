@@ -106,6 +106,48 @@ func TestFunctionalCLI(t *testing.T) {
 			t.Fatalf("revoked key still validates: %#v", invalidated)
 		}
 	})
+	t.Run("bulk keys follow partner ownership and deactivation", func(t *testing.T) {
+		prefix := "functional-cli-bulk-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		token := secret(t, "metering-user-management-api", "token")
+		query := func(sql string) []byte {
+			t.Helper()
+			output, err := exec.Command("oc", "-n", "enmaas-cli-dev", "exec", "aigateway-pg-1", "--", "psql", "-U", "postgres", "-d", "aigateway", "-Atc", sql).Output()
+			if err != nil {
+				t.Fatal("read bulk fixture records failed")
+			}
+			return output
+		}
+		t.Cleanup(func() {
+			rows := strings.Fields(string(query("SELECT user_id::text FROM partner_users WHERE tags->>'email' LIKE '" + prefix + "-%@example.com'")))
+			for _, id := range rows {
+				runCLI(t, binary, "--server", dashboard, "--token", token, "users", "deactivate", id)
+			}
+		})
+		result := runJSON(t, "--json", "--server", dashboard, "--token", token, "users", "bulk-create", "--count", "2", "--email-prefix", prefix, "--create-keys")
+		if result["created_users"] != float64(2) || result["created_keys"] != float64(2) {
+			t.Fatal("bulk counts mismatch")
+		}
+		var keys []struct {
+			UserID   string `json:"user_id"`
+			Username string `json:"username"`
+			ID       string `json:"key_id"`
+		}
+		output := query("SELECT COALESCE(json_agg(json_build_object('user_id',u.user_id,'username',k.username,'key_id',k.key_id)), '[]'::json) FROM partner_users u JOIN partner_user_keys k ON k.user_id=u.user_id WHERE u.tags->>'email' LIKE '" + prefix + "-%@example.com'")
+		if err := json.Unmarshal(output, &keys); err != nil || len(keys) != 2 {
+			t.Fatal("bulk keys were not tracked for their users")
+		}
+		for _, key := range keys {
+			if !strings.HasPrefix(key.Username, prefix+"-") {
+				t.Fatal("bulk key has wrong owner")
+			}
+			runCLI(t, binary, "--server", dashboard, "--token", token, "users", "deactivate", key.UserID)
+			value := runJSON(t, "--json", "--server", maasServer, "--username", key.Username, "--groups", "GE", "keys", "get", key.ID)
+			if value["status"] != "revoked" {
+				t.Fatal("deactivation left a bulk key active")
+			}
+		}
+	})
+
 }
 
 func runCLI(t *testing.T, binary string, arguments ...string) []byte {

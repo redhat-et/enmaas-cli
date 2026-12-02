@@ -25,7 +25,7 @@
 - `quota get` and `quota set` use `--token` as a complete API key, establish a dashboard session, and require an account authorized to administer the global quota policy.
 - `usage`, `models`, and `policy` commands use service bearer tokens and point `--server` at the metering service.
 - `users` commands use the user-management bearer token and point `--server` at the metering service.
-- `users bulk-create --create-keys` additionally uses `--maas-server`, `--maas-username`, and `--maas-groups` to create keys through the MaaS API.
+- `users bulk-create --create-keys` uses the same user-management bearer token to mint keys through `/api/v1/users/{user_id}/keys`. The server selects the created user's identity, groups and expiry, and tracks the keys for deactivation. No direct MaaS access is required.
 
 ## Command reference
 
@@ -227,18 +227,23 @@ Create multiple partner users and optionally one API key per user.
 | `--email-prefix` | Generated email prefix. |
 | `--key-name-prefix` | Generated key-name prefix. |
 | `--create-keys` | Create one API key per user. |
-| `--maas-server` | MaaS API server used for key creation. |
-| `--maas-username` | Trusted key-service caller username. |
-| `--maas-groups` | Trusted key-service caller groups. |
+| `--maas-server` | Deprecated; accepted but ignored. Key creation uses the partner user API. |
+| `--maas-username` | Deprecated; accepted but ignored. The server selects the key owner. |
+| `--maas-groups` | Deprecated; accepted but ignored. The server selects key groups. |
 
 ```sh
-enmaas users bulk-create \
-  --count 10 \
-  --create-keys \
-  --maas-server http://127.0.0.1:18080 \
-  --maas-username admin \
-  --maas-groups GE
+enmaas --server http://127.0.0.1:18081 --token "$USER_MANAGEMENT_TOKEN" \
+  users bulk-create --count 10 --create-keys
 ```
+
+Bulk keys follow the server's expiry policy; the CLI no longer imposes a 30-day
+lifetime. The metering service must provide the per-user key endpoint and have
+its MaaS connection and `PARTNER_USER_KEY_GROUP` configured. Unavailable key
+minting fails the command; there is no fallback that mints as an administrator.
+A failure can leave already-created users or earlier keys in place. Reconcile
+those accounts before retrying; the command does not roll back a partial batch.
+Counts are printed only after the complete batch succeeds. Legacy flag warnings
+are written to stderr, leaving `--json` stdout as one JSON document.
 
 ### enmaas users provision
 

@@ -127,6 +127,24 @@ type CreatePartnerUserRequest struct {
 	Tags   map[string]any `json:"tags"`
 }
 
+// CreatePartnerUserKeyRequest uses the partner API's server-selected identity and expiry.
+type CreatePartnerUserKeyRequest struct {
+	Name string `json:"name"`
+}
+
+type PartnerUserKey struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Key            string `json:"key,omitempty"`
+	Username       string `json:"username"`
+	Subscription   string `json:"subscription"`
+	Tenant         string `json:"tenant"`
+	Status         string `json:"status"`
+	CreationDate   string `json:"creationDate,omitempty"`
+	ExpirationDate string `json:"expirationDate,omitempty"`
+	LastUsedAt     string `json:"lastUsedAt,omitempty"`
+}
+
 type PartnerUser struct {
 	UserID string         `json:"user_id"`
 	Active bool           `json:"active"`
@@ -279,6 +297,16 @@ func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartn
 		return PartnerUser{}, err
 	}
 	return decode[PartnerUser](response)
+}
+
+func (client *Client) CreatePartnerUserKey(ctx context.Context, userID string, request CreatePartnerUserKeyRequest) (PartnerUserKey, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{
+		Method: http.MethodPost, Path: "/api/v1/users/" + url.PathEscape(userID) + "/keys", Body: request,
+	})
+	if err != nil {
+		return PartnerUserKey{}, err
+	}
+	return decode[PartnerUserKey](response)
 }
 
 func (client *Client) LoginWithAPIKey(ctx context.Context, apiKey string) error {

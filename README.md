@@ -64,7 +64,13 @@ enmaas --server http://127.0.0.1:18081 --token "$ENMAAS_API_KEY" \
   quota me --json
 ```
 
-`users bulk-create --create-keys` creates users and 30-day API keys. Use `keys create` when a different key lifetime is required.
+`users bulk-create --create-keys` mints each key through the partner user API,
+which selects its owner, groups and expiry and records it for revocation when
+the user is deactivated. Configure `PARTNER_USER_KEY_GROUP` and the MaaS
+connection on the metering service. Bulk creation needs only the metering
+`--server` and user-management `--token`; legacy `--maas-*` flags are accepted
+but deprecated and ignored. Use `keys create` for a separately managed key
+with an explicit lifetime.
 
 ## Container image
 

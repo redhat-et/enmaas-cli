@@ -21,6 +21,7 @@ func TestContractShapes(t *testing.T) {
 		responseType reflect.Type
 		value        any
 	}{
+		{name: "partner user key", fixture: "contracts/partner-user-key.json", responseType: reflect.TypeOf(metering.PartnerUserKey{}), value: metering.PartnerUserKey{}},
 		{name: "api key create", fixture: "contracts/api-key-create.json", responseType: reflect.TypeOf(apikeys.CreateResponse{}), value: apikeys.CreateResponse{}},
 		{name: "model catalog", fixture: "contracts/model-catalog.json", responseType: reflect.TypeOf(metering.ModelCatalogResponse{}), value: metering.ModelCatalogResponse{}},
 		{name: "usage report", fixture: "contracts/usage-report.json", responseType: reflect.TypeOf(metering.PartnerUsersUsageReport{}), value: metering.PartnerUsersUsageReport{}},

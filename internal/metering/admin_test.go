@@ -220,3 +220,42 @@ func TestReactivatePartnerUser(t *testing.T) {
 func float64Ptr(value float64) *float64 {
 	return &value
 }
+
+func TestCreatePartnerUserKeySendsContract(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.EscapedPath() != "/api/v1/users/user%2Fid/keys" {
+			t.Errorf("request = %s %s", r.Method, r.URL.EscapedPath())
+		}
+		if r.Header.Get("Authorization") != "Bearer partner-token" || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("missing authentication or content type")
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if len(body) != 1 || body["name"] != "bulk-key" {
+			t.Errorf("body = %#v", body)
+		}
+		_, _ = w.Write([]byte(`{"id":"key-id","name":"bulk-key","key":"sk-one-time","username":"user@example.com","subscription":"sub","tenant":"tenant","status":"active","creationDate":"2026-12-02T00:00:00Z","expirationDate":"2026-12-03T00:00:00Z","lastUsedAt":""}`))
+	}))
+	defer server.Close()
+	client := metering.New(httpapi.New(server.URL, "partner-token", time.Second))
+	key, err := client.CreatePartnerUserKey(context.Background(), "user/id", metering.CreatePartnerUserKeyRequest{Name: "bulk-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.ID != "key-id" || key.Name != "bulk-key" || key.Username != "user@example.com" || key.Key != "sk-one-time" || key.ExpirationDate != "2026-12-03T00:00:00Z" {
+		t.Error("key response contract mismatch")
+	}
+}
+
+func TestCreatePartnerUserKeyRejectsBackendFailure(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusServiceUnavailable} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unavailable", code) }))
+		client := metering.New(httpapi.New(server.URL, "partner-token", time.Second))
+		if _, err := client.CreatePartnerUserKey(context.Background(), "user-id", metering.CreatePartnerUserKeyRequest{Name: "key"}); err == nil {
+			t.Errorf("accepted status %d", code)
+		}
+		server.Close()
+	}
+}

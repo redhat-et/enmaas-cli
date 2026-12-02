@@ -8,8 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
-	"github.com/rcook/enmaas-cli/internal/apikeys"
-	"github.com/rcook/enmaas-cli/internal/httpapi"
 	"github.com/rcook/enmaas-cli/internal/metering"
 )
 
@@ -83,23 +81,18 @@ func newUsersBulkCreateCommand() *cobra.Command {
 		Use:     "bulk-create",
 		Short:   "Create partner users and optionally create API keys",
 		Long:    "Create multiple partner users and optionally create one API key per user.",
-		Example: "  enmaas users bulk-create --count 10 --create-keys --maas-server http://127.0.0.1:18080 --maas-username admin --maas-groups GE",
+		Example: "  enmaas users bulk-create --count 10 --create-keys",
 		RunE: func(command *cobra.Command, args []string) error {
 			if count <= 0 {
 				return fmt.Errorf("--count must be greater than zero")
 			}
-			if createKeys && (maasServer == "" || maasUsername == "" || len(maasGroups) == 0) {
-				return fmt.Errorf("--maas-server, --maas-username, and --maas-groups are required with --create-keys")
+			for _, name := range []string{"maas-server", "maas-username", "maas-groups"} {
+				if command.Flags().Changed(name) {
+					fmt.Fprintf(command.ErrOrStderr(), "Warning: --%s is deprecated and ignored; keys use the partner user API\n", name)
+				}
 			}
 
 			users := meteringClient(command)
-			var keys *apikeys.Client
-			if createKeys {
-				keys = apikeys.New(httpapi.New(maasServer, "", RootOptionsFromCommand(command).Timeout), apikeys.Identity{
-					Username: maasUsername,
-					Groups:   maasGroups,
-				})
-			}
 
 			createdKeys := 0
 			for index := 1; index <= count; index++ {
@@ -113,20 +106,16 @@ func newUsersBulkCreateCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if keys == nil {
+				if !createKeys {
 					continue
 				}
 				keyName := fmt.Sprintf("%s-%s", keyNamePrefix, random)
-				key, err := keys.Create(command.Context(), apikeys.CreateRequest{
-					Name:      keyName,
-					ExpiresIn: "30d",
-					Labels:    map[string]string{"source": "enmaas-cli"},
-				})
+				key, err := users.CreatePartnerUserKey(command.Context(), userID, metering.CreatePartnerUserKeyRequest{Name: keyName})
 				if err != nil {
 					return err
 				}
-				if key.ID == "" || key.Name != keyName {
-					return fmt.Errorf("key service returned an incomplete response")
+				if key.ID == "" || key.Key == "" || key.Name != keyName || key.Username != strings.ToLower(strings.TrimSpace(email)) {
+					return fmt.Errorf("partner key service returned an incomplete or mismatched response; reconcile the created user before retrying")
 				}
 				createdKeys++
 			}
@@ -150,9 +139,10 @@ func newUsersBulkCreateCommand() *cobra.Command {
 	command.Flags().StringVar(&emailPrefix, "email-prefix", "enmaas-cli-user", "generated email prefix")
 	command.Flags().StringVar(&keyNamePrefix, "key-name-prefix", "enmaas-cli", "generated API key name prefix")
 	command.Flags().BoolVar(&createKeys, "create-keys", false, "create one API key per user")
-	command.Flags().StringVar(&maasServer, "maas-server", "", "EnMaaS API server used to create keys")
-	command.Flags().StringVar(&maasUsername, "maas-username", "", "trusted key-service caller username")
-	command.Flags().StringSliceVar(&maasGroups, "maas-groups", nil, "trusted key-service caller groups")
+	command.Flags().StringVar(&maasServer, "maas-server", "", "deprecated: ignored; keys use the partner user API")
+	command.Flags().StringVar(&maasUsername, "maas-username", "", "deprecated: ignored; the server selects key ownership")
+	command.Flags().StringSliceVar(&maasGroups, "maas-groups", nil, "deprecated: ignored; the server selects key groups")
+
 	return command
 }
 

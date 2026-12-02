@@ -4,7 +4,7 @@ Usage:
   enmaas users bulk-create [flags]
 
 Examples:
-  enmaas users bulk-create --count 10 --create-keys --maas-server http://127.0.0.1:18080 --maas-username admin --maas-groups GE
+  enmaas users bulk-create --count 10 --create-keys
 
 Flags:
       --count int                number of users to create (default 1)
@@ -12,9 +12,9 @@ Flags:
       --email-prefix string      generated email prefix (default "enmaas-cli-user")
   -h, --help                     help for bulk-create
       --key-name-prefix string   generated API key name prefix (default "enmaas-cli")
-      --maas-groups strings      trusted key-service caller groups
-      --maas-server string       EnMaaS API server used to create keys
-      --maas-username string     trusted key-service caller username
+      --maas-groups strings      deprecated: ignored; the server selects key groups
+      --maas-server string       deprecated: ignored; keys use the partner user API
+      --maas-username string     deprecated: ignored; the server selects key ownership
 
 Global Flags:
       --color string       when to emit ANSI color: auto, always, or never (default "auto")
