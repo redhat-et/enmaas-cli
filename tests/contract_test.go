@@ -1,5 +1,3 @@
-//go:build functional
-
 package tests
 
 import (
@@ -12,6 +10,7 @@ import (
 
 	"github.com/rcook/enmaas-cli/internal/apikeys"
 	"github.com/rcook/enmaas-cli/internal/metering"
+	"github.com/rcook/enmaas-cli/internal/praxis"
 )
 
 func TestContractShapes(t *testing.T) {
@@ -24,6 +23,8 @@ func TestContractShapes(t *testing.T) {
 		{name: "partner user key", fixture: "contracts/partner-user-key.json", responseType: reflect.TypeOf(metering.PartnerUserKey{}), value: metering.PartnerUserKey{}},
 		{name: "api key create", fixture: "contracts/api-key-create.json", responseType: reflect.TypeOf(apikeys.CreateResponse{}), value: apikeys.CreateResponse{}},
 		{name: "model catalog", fixture: "contracts/model-catalog.json", responseType: reflect.TypeOf(metering.ModelCatalogResponse{}), value: metering.ModelCatalogResponse{}},
+		{name: "public model catalog", fixture: "contracts/public-model-catalog.json", responseType: reflect.TypeOf(metering.PublicModelCatalog{}), value: metering.PublicModelCatalog{}},
+		{name: "gateway model catalog", fixture: "contracts/gateway-model-catalog.json", responseType: reflect.TypeOf(praxis.ModelCatalog{}), value: praxis.ModelCatalog{}},
 		{name: "usage report", fixture: "contracts/usage-report.json", responseType: reflect.TypeOf(metering.PartnerUsersUsageReport{}), value: metering.PartnerUsersUsageReport{}},
 		{name: "policy decision", fixture: "contracts/policy-decision.json", responseType: reflect.TypeOf(metering.PolicyDecision{}), value: metering.PolicyDecision{}},
 		{name: "user quota", fixture: "contracts/user-quota.json", responseType: reflect.TypeOf(metering.UserQuota{}), value: metering.UserQuota{}},

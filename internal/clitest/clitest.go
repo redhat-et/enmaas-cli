@@ -104,6 +104,9 @@ func isolateEnvironment(t testing.TB) {
 		"ENMAAS_USERNAME",
 		"ENMAAS_GROUPS",
 		"ENMAAS_TENANT",
+		"ENMAAS_ORIGIN",
+		"ENMAAS_CA_FILE",
+		"ENMAAS_TIMEOUT",
 	} {
 		t.Setenv(name, "")
 	}

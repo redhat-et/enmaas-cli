@@ -14,8 +14,12 @@ import (
 
 func apiKeyClient(command *cobra.Command) *apikeys.Client {
 	options := RootOptionsFromCommand(command)
+	// The key service authenticates with trusted identity headers on both
+	// deployment targets, and the single-server fork rejects API-key bearer
+	// headers on key creation, so the transport is built without a bearer
+	// token even when one is configured.
 	return apikeys.New(
-		httpapi.New(options.Server, options.Token, options.Timeout),
+		httpapi.NewWithCACertPool(options.Server, "", options.Timeout, caCertPool(command)),
 		apikeys.Identity{Username: options.Username, Groups: options.Groups, Tenant: options.Tenant},
 	)
 }
@@ -48,6 +52,7 @@ func newKeysCreateCommand() *cobra.Command {
 		Long:  "Create a named or ephemeral EnMaaS API key for a trusted caller.",
 		Example: "  enmaas keys create --name ci-key --expires-in 1h\n" +
 			"  enmaas keys create --ephemeral",
+		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			options := RootOptionsFromCommand(command)
 			if !request.Ephemeral && strings.TrimSpace(request.Name) == "" {
@@ -65,16 +70,27 @@ func newKeysCreateCommand() *cobra.Command {
 				return err
 			}
 			if options.JSON {
-				return writeJSON(command, response)
+				err = writeJSON(command, response)
+			} else {
+				err = writeLines(command,
+					"API key created",
+					fmt.Sprintf("  ID: %s", response.ID),
+					fmt.Sprintf("  Name: %s", response.Name),
+					fmt.Sprintf("  Key: %s", response.Key),
+					fmt.Sprintf("  Prefix: %s", response.KeyPrefix),
+					fmt.Sprintf("  Created: %s", response.CreatedAt),
+				)
 			}
-			writeLines(command,
-				"API key created",
-				fmt.Sprintf("  ID: %s", response.ID),
-				fmt.Sprintf("  Name: %s", response.Name),
-				fmt.Sprintf("  Key: %s", response.Key),
-				fmt.Sprintf("  Prefix: %s", response.KeyPrefix),
-				fmt.Sprintf("  Created: %s", response.CreatedAt),
-			)
+			if err != nil {
+				// The destination error and returned identifier can contain key material.
+				target := "the caller's recent keys, including ephemeral keys,"
+				key := strings.TrimSpace(response.Key)
+				quotedID := strconv.Quote(response.ID)
+				if !strings.Contains(response.ID, key) && !strings.Contains(quotedID, key) {
+					target = "key ID " + quotedID
+				}
+				return fmt.Errorf("API key creation was confirmed, but credential delivery failed. Reconcile %s before retrying.", target)
+			}
 			return nil
 		},
 	}
@@ -90,15 +106,18 @@ func newKeysCreateCommand() *cobra.Command {
 
 func newKeysListCommand() *cobra.Command {
 	var statuses []string
-	var username, subscription, sortBy, sortOrder string
+	var filterUsername, subscription, sortBy, sortOrder string
 	var includeEphemeral bool
 	var limit, offset int
 
 	command := &cobra.Command{
-		Use:     "list",
-		Short:   "List API keys",
-		Long:    "List API keys owned by a caller, with optional status and pagination filters.",
-		Example: "  enmaas keys list --status active --limit 20",
+		Use:   "list",
+		Short: "List API keys",
+		Long: "List API keys, with optional status, username, and pagination filters. The caller identity " +
+			"comes from --username or ENMAAS_USERNAME; --filter-username searches a different user's keys " +
+			"and the server decides whether the caller is authorized to see them.",
+		Example: "  enmaas keys list --status active --limit 20\n" +
+			"  enmaas --username admin@example.com keys list --filter-username user@example.com",
 		RunE: func(command *cobra.Command, args []string) error {
 			options := RootOptionsFromCommand(command)
 			if options.Username == "" {
@@ -106,7 +125,7 @@ func newKeysListCommand() *cobra.Command {
 			}
 			request := apikeys.SearchRequest{
 				Filters: &apikeys.SearchFilters{
-					Username: username, Status: statuses, Subscription: subscription, IncludeEphemeral: includeEphemeral,
+					Username: filterUsername, Status: statuses, Subscription: subscription, IncludeEphemeral: includeEphemeral,
 				},
 				Sort:       &apikeys.SortParams{By: sortBy, Order: sortOrder},
 				Pagination: &apikeys.PaginationParams{Limit: limit, Offset: offset},
@@ -127,7 +146,7 @@ func newKeysListCommand() *cobra.Command {
 	}
 
 	command.Flags().StringArrayVar(&statuses, "status", nil, "status filter; repeatable")
-	command.Flags().StringVar(&username, "username", "", "username filter")
+	command.Flags().StringVar(&filterUsername, "filter-username", "", "username search filter, independent of the caller identity")
 	command.Flags().StringVar(&subscription, "subscription", "", "subscription filter")
 	command.Flags().BoolVar(&includeEphemeral, "include-ephemeral", false, "include ephemeral keys")
 	command.Flags().StringVar(&sortBy, "sort-by", "created_at", "sort field")
@@ -166,7 +185,11 @@ func newKeysGetCommand() *cobra.Command {
 		Short:   "Get API key metadata",
 		Long:    "Read one API key's metadata by its ID.",
 		Example: "  enmaas keys get 00000000-0000-0000-0000-000000000000",
+		Args:    validateExactKeyArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			if RootOptionsFromCommand(command).Username == "" {
+				return fmt.Errorf("--username is required to get keys")
+			}
 			key, err := apiKeyClient(command).Get(command.Context(), args[0])
 			if err != nil {
 				return err
@@ -182,7 +205,11 @@ func newKeysRevokeCommand() *cobra.Command {
 		Short:   "Revoke an API key",
 		Long:    "Revoke one API key by its ID.",
 		Example: "  enmaas keys revoke 00000000-0000-0000-0000-000000000000",
+		Args:    validateExactKeyArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			if RootOptionsFromCommand(command).Username == "" {
+				return fmt.Errorf("--username is required to revoke keys")
+			}
 			key, err := apiKeyClient(command).Revoke(command.Context(), args[0])
 			if err != nil {
 				return err
@@ -190,6 +217,21 @@ func newKeysRevokeCommand() *cobra.Command {
 			return renderAPIKey(command, key)
 		},
 	}
+}
+
+func validateExactKeyArgs(command *cobra.Command, args []string) error {
+	if err := cobra.ExactArgs(1)(command, args); err != nil {
+		return err
+	}
+	id := args[0]
+	configuredToken := RootOptionsFromCommand(command).Token
+	// An explicit flag takes precedence for authentication. The environment
+	// value is still a credential even when the flag overrides it.
+	environmentToken := strings.TrimSpace(os.Getenv("ENMAAS_TOKEN"))
+	if id != "" && (id == configuredToken || id == environmentToken) {
+		return fmt.Errorf("expected a key identifier, not an authentication credential")
+	}
+	return nil
 }
 
 func newKeysValidateCommand() *cobra.Command {

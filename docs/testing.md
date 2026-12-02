@@ -1,79 +1,135 @@
 # EnMaaS CLI Testing Guide
 
-The CLI uses a layered testing framework built on Go's standard `testing` package, Cobra, and `net/http/httptest`.
+Run the offline suites on Go **1.25.1** and the CI-pinned **1.26.11** for
+hardening qualification.
 
-## Test framework
+## Offline developer checks
 
-The shared harness lives in `internal/clitest`.
+The shared command-test helpers are in `internal/clitest`. Use a local
+`httptest.Server`, synthetic credentials and temporary files to verify
+wire behavior and CLI output. See [AGENTS.md](../AGENTS.md) for change and CI
+requirements.
 
-The framework follows three established CLI-testing practices:
-
-- Go's standard `testing` package favors table-driven subtests, deterministic cleanup, and black-box `_test` packages.
-- Cobra defines the help contract through `Short`, `Long`, `Example`, organized subcommands, and automatic `-h`/`--help` support.
-- `net/http/httptest` supplies deterministic HTTP servers so unit tests do not depend on a live cluster.
-
-| Function or method | Purpose |
+| Check | Command |
 |---|---|
-| `Run(t, args...)` | Execute the CLI with captured stdout, stderr, and isolated environment variables. |
-| `Result.Success(t)` | Assert that a command exited successfully. |
-| `Result.Failure(t)` | Assert that a command failed. |
-| `Result.Contains(t, values...)` | Assert that output or the returned error contains each value. |
-| `Result.JSON(t, target)` | Decode stdout as stable JSON. |
-| `NewServer(t, handler)` | Start an `httptest.Server` and close it with the test. |
-| `AssertGolden(t, name, data)` | Compare output with a golden file. |
+| Unit and service clients | `make test-unit` |
+| Help and snapshots | `make test-help test-golden` |
+| Compiled CLI | `make test-compiled` |
+| Default tests, then compiled CLI | `make test-all` |
+| API fixture shapes | `go test ./tests -run '^TestContractShapes$' -count=1` |
+| Static analysis | `go vet ./...` |
 
-## Test layers
+The default suite includes [CLI reference](cli-reference.md) and README
+contract checks and local Podman harness tests. The legacy published
+PriceTag fixture skips recipient quota summary because its backend lacks the
+route. Check the reason for any other skip before counting results.
 
-| Layer | Location | Command |
-|---|---|---|
-| Unit | `internal/...` | `make test-unit` |
-| Help contract | `internal/cli/help_test.go` | `make test-help` |
-| Golden help snapshots | `internal/cli/golden_test.go` | `make test-golden` |
-| Compiled binary | `tests/compiled_test.go` | `make test-compiled` |
-| All local layers | multiple | `make test-all` |
-| Functional | `tests/functional_test.go` | `make functional` |
-| Contract shapes | `tests/contract_test.go` | `go test -tags functional ./tests -run '^TestContractShapes$'` |
-| Upgrade regression | functional plus contracts | `make upgrade-regression` |
-
-## Updating golden files
-
-When help text intentionally changes, regenerate the snapshots:
+When help changes intentionally, regenerate snapshots and inspect the diff:
 
 ```sh
 UPDATE_GOLDEN=1 go test ./internal/cli -run '^TestGoldenHelpSnapshots$'
-```
-
-Then inspect the diff and run:
-
-```sh
 make test-golden
 ```
 
-## Writing a command test
+The OpenShift harness helpers have a separate offline selection that uses
+synthetic subprocesses and loopback fixtures:
 
-Use `clitest.Run` for command-level tests:
-
-```go
-func TestExampleCommand(t *testing.T) {
-    server := clitest.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        _, _ = w.Write([]byte(`{"status":"ok"}`))
-    }))
-
-    var value struct {
-        Status string `json:"status"`
-    }
-    clitest.Run(t, "--json", "--server", server.URL, "health").
-        Success(t).
-        JSON(t, &value)
-}
+```sh
+go test -tags functional ./tests -run '^TestFunctionalOffline' -count=1
 ```
 
-## Best practices
+The Praxis HTTP/2 catalog fixture runs under `TestCompiledCLI` in
+`make test-compiled`, `make test-all` and exact-candidate verification. It
+uses the executable selected by the compiled test harness. To run the
+same fixture with the offline functional selector above, run `make build`
+first and set `ENMAAS_BIN="$PWD/dist/enmaas"` for the test command. Both
+paths use a loopback TLS listener and synthetic key files.
 
-- Use table-driven subtests for command matrices.
-- Use `httptest.Server` instead of a live cluster in unit tests.
-- Assert stable JSON rather than formatted text when possible.
-- Use golden files only for help text and other intentionally stable output.
-- Run compiled-binary smoke tests for real process behavior.
-- Keep secrets out of test names, output, and error messages.
-- Run `make test-all` before merging local changes.
+## Verify an exact candidate executable
+
+Build and check the checksum manifest using the
+[local candidate targets](../README.md#local-versioned-candidates). Run the
+compiled selector on a host that can execute the candidate's platform and
+architecture. The CI candidate path executes the Linux AMD64 binary on an AMD64
+runner. For an existing local AMD64 candidate on such a runner:
+
+```sh
+ENMAAS_BIN="$PWD/dist/enmaas_0.1.0-dev_linux_amd64" \
+  ENMAAS_EXPECTED_VERSION=0.1.0-dev \
+  go test -tags compiled ./tests -run '^TestCompiledCLI$' -count=1
+make verify-candidates VERSION=0.1.0-dev
+```
+
+When a binary is supplied, `TestMain` executes that path. A requested
+version requires an explicit executable and exact version output. Missing
+binaries and wrong versions fail before tests run. The selector builds a
+temporary binary only when neither input is set. Record the candidate SHA,
+toolchain, test counts and explicit skips separately.
+
+## Live verification boundaries
+
+Use live tests only for an approved target and approved synthetic identities.
+Record the exact profile and selected scenarios in the evidence. A local
+fixture pass establishes the behavior of the CLI or harness. Live claims
+belong to the profiles in the [capability matrix](capability-matrix.md).
+
+### OpenShift
+
+`make functional` runs the OpenShift harness. `make upgrade-regression`
+uses the same live harness plus contract checks. Set
+`ENMAAS_FUNCTIONAL_CONTEXT`, `ENMAAS_FUNCTIONAL_NAMESPACE` and
+`ENMAAS_FUNCTIONAL_DASHBOARD` to the approved context, namespace and admitted
+HTTPS dashboard origin. The harness checks these against its supported
+target, verifies the MaaS service and then uses IPv4 loopback forwarding
+for private access. A supplied legacy `ENMAAS_FUNCTIONAL_SERVER` must match
+the dashboard exactly. See the [target checks](../tests/functional_test.go)
+for the enforced bindings.
+
+Set `ENMAAS_FUNCTIONAL_USAGE_USER` or `ENMAAS_FUNCTIONAL_POLICY_SUBJECT`
+only to the approved existing synthetic ID for each selected scenario.
+`ENMAAS_FUNCTIONAL_ALLOW_MUTATIONS=1` enables policy and key lifecycle
+scenarios after operator authorization. A policy decision can write audit
+records. Key cleanup reconciles an exact owned key, verifies revocation and
+requires explicit invalidity when it has the credential.
+
+### Podman on RHEL
+
+`make podman-integration` runs the live single-server harness under the
+`podman` build tag. The local fixture suite runs in default tests and
+models the public HTTPS gateway, private metering and MaaS listeners, and
+key ownership and cleanup behavior.
+
+| Variable | Purpose |
+|---|---|
+| `ENMAAS_PODMAN_GATEWAY_URL` | Approved HTTPS gateway for login and quota session checks. |
+| `ENMAAS_PODMAN_METERING_URL` | Approved private metering listener for health and readiness. |
+| `ENMAAS_PODMAN_MAAS_URL` | Approved private endpoint for the MaaS lifecycle and identity checks. |
+| `ENMAAS_PODMAN_ORIGIN` | Management origin for session requests. |
+| `ENMAAS_PODMAN_CA_FILE` | Trusted PEM CA bundle for the gateway. |
+| `ENMAAS_PODMAN_WRONG_CA_FILE` | Optional CA bundle for the negative TLS check. |
+| `ENMAAS_PODMAN_USERNAME`, `ENMAAS_PODMAN_GROUPS` | Approved synthetic caller and groups. |
+| `ENMAAS_PODMAN_ALLOW_MUTATIONS` | Set to `1` only after authorizing the selected mutation scenarios. |
+
+Use approved private access such as SSH-local forwarding for HTTP listeners.
+The harness validates URLs before requests. An unconfigured run reports
+skips. The lifecycle uses a short-lived synthetic key and tests identity,
+caller-scoped search, explicit validity, session and Origin controls, CA
+trust, quota where supported, and verified revocation. Missing prerequisites
+and unsupported quota routes yield explicit skips. The negative controls
+require the expected rejection class. Audit or readback discrepancies leave
+cleanup unresolved and require operator reconciliation.
+
+### Credentials and cleanup
+
+Both harnesses scope child-process credentials and supply key validation
+through a mode-`0600` temporary file. The Podman harness strips inherited
+`ENMAAS_*` settings before adding the case's credentials. The OpenShift
+harness clears inherited authentication and identity and retains approved
+Origin, CA and timeout settings. Scoped environments keep values out of
+arguments. Privileged or same-user process inspection can still read them.
+
+Keep fixture keys synthetic and omit credentials and potentially secret
+stdout from failure diagnostics. For live runs, authorize the exact target
+and ownership, verify cleanup independently, and report unresolved state
+without printing a credential. The [onboarding runbook](onboarding.md#failure-recovery)
+describes recovery after uncertain key or account changes.

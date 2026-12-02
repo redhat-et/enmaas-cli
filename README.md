@@ -1,67 +1,61 @@
-# enmaas CLI
+# EnMaaS CLI
 
-`enmaas` is a Go command-line client for EnMaaS API key management and PriceTag metering APIs. It provides focused noun-command groups, human output by default, and stable JSON output for automation.
+`enmaas` is a Go command-line client for MaaS API keys and PriceTag account,
+usage, policy and quota APIs. It reads anonymous model catalogs on supported
+standalone gateways and authenticated model catalogs on Praxis gateways. The
+CLI covers API management across supported Podman and OpenShift profiles. Use
+the platform's deployment tooling for service installation and lifecycle
+operations.
 
 ## Install
 
-Go 1.23 or newer is required.
+Build from the repository with Go 1.23 or newer. See the [testing guide](docs/testing.md)
+for qualification toolchains.
 
 ```sh
 make build
 ./dist/enmaas --help
 ```
 
-To install a binary into `GOPATH/bin`:
+`go install ./cmd/enmaas` installs the CLI in `GOBIN` or the Go workspace's
+`bin` directory.
+
+### Local versioned candidates
+
+The candidate targets create and verify local Linux AMD64 and ARM64 binaries.
+Run the build from the exact source revision you intend to verify.
 
 ```sh
-go install ./cmd/enmaas
+make candidates VERSION=0.1.0-dev
+make verify-candidates VERSION=0.1.0-dev
 ```
 
-## Commands
-
-See the [complete CLI reference](docs/cli-reference.md) for every command and flag.
-
-```text
-enmaas health
-enmaas ready
-enmaas keys create|list|get|revoke|validate
-enmaas usage user|report
-enmaas models list
-enmaas policy decide
-enmaas users create|list|bulk-create|provision|deactivate|reactivate
-enmaas quota me|get|set
-```
-
-Use `enmaas <command> --help` for flags. `--json` emits one stable JSON document; `--color auto|always|never` controls ANSI color in human output.
-
-`policy decide --subject-id` accepts the internal policy subject UUID returned by the policy administration API, not the partner user UUID.
-
-Examples:
+The outputs in `dist/` are
+`enmaas_0.1.0-dev_linux_amd64`, `enmaas_0.1.0-dev_linux_arm64` and
+`SHA256SUMS`. Verification checks the existing files without rebuilding.
+Use the binary matching the target architecture. For example, on Linux AMD64,
+install it into a user-owned directory on your `PATH`:
 
 ```sh
-enmaas --server https://dashboard.example.com --token "$ENMAAS_TOKEN" \
-  models list --json
-
-enmaas --server http://127.0.0.1:18080 \
-  --username admin@example.com --groups GE \
-  keys create --name ci-key --expires-in 1h --json
-
-enmaas --server http://127.0.0.1:18080 \
-  usage user --user-id 00000000-0000-0000-0000-000000000000
-
-enmaas --server http://127.0.0.1:18081 --token "$USER_MANAGEMENT_TOKEN" \
-  users provision --subject admin --name 'Platform Admin' \
-  --role super_admin --active
-
-enmaas --server http://127.0.0.1:18081 --token "$ENMAAS_API_KEY" \
-  quota get --json
+mkdir -p "$HOME/.local/bin"
+install -m 755 dist/enmaas_0.1.0-dev_linux_amd64 "$HOME/.local/bin/enmaas"
+enmaas --version
 ```
 
-Users can inspect only their own effective quota:
+For macOS, use the native source build. The Linux candidates are engineering
+artifacts. Release owners determine approved platforms, signing, provenance
+and publication. The [CI workflow](.github/workflows/ci.yml) separately configures
+container image publication on successful `main` pushes.
+
+## Use
+
+Point `--server` at the approved endpoint for the command. For example,
+`health` checks the metering service and `models public` reads the gateway's
+configured public catalog.
 
 ```sh
-enmaas --server http://127.0.0.1:18081 --token "$ENMAAS_API_KEY" \
-  quota me --json
+enmaas --server "$METERING_URL" health --json
+enmaas --server "$GATEWAY_ORIGIN" models public --json
 ```
 
 `users bulk-create --create-keys` mints each key through the partner user API,
@@ -72,55 +66,22 @@ connection on the metering service. Bulk creation needs only the metering
 but deprecated and ignored. Use `keys create` for a separately managed key
 with an explicit lifetime.
 
-## Container image
+Use [models gateway](docs/cli-reference.md#enmaas-models-gateway) with an
+approved HTTPS origin and a recipient key file to read the authenticated
+Praxis catalog.
 
-Every successful build of `main` publishes a multi-platform Linux container image containing the static `enmaas` binary:
+Use the [CLI reference](docs/cli-reference.md) for all 23 commands, credential
+selection, flags, environment variables and custom CA setup. See the
+[onboarding runbook](docs/onboarding.md) for managed user provisioning,
+credential delivery and recovery.
 
-```sh
-docker run --rm ghcr.io/redhat-et/enmaas-cli:main --help
-```
+## Qualification and development
 
-The image is also tagged with `latest` and `sha-<commit>`. Package visibility is controlled by GitHub Packages settings.
+The [capability matrix](docs/capability-matrix.md) records which operations
+were verified on each profile and which release decisions are open. Engineering
+acceptance applies to the demonstrated scope. Dev Preview and Technology
+Preview delivery require approval of the exact release artifacts and deployment
+profiles.
 
-## Configuration
-
-Persistent flags can also be supplied through environment variables:
-
-- `ENMAAS_SERVER`
-- `ENMAAS_TOKEN`
-- `ENMAAS_USERNAME`
-- `ENMAAS_GROUPS` (comma-separated)
-- `ENMAAS_TENANT`
-- `ENMAAS_TIMEOUT`
-
-Explicit flags take precedence over environment variables. The CLI never prints bearer tokens, generated key values, or database credentials.
-
-## Tests
-
-See the [testing guide](docs/testing.md) for the framework and all test layers.
-
-Run unit and client-contract tests:
-
-```sh
-make test
-```
-
-Run contract-shape compatibility tests:
-
-```sh
-go test -tags functional ./tests -run '^TestContractShapes$'
-```
-
-Build and run the live functional suite against the current `enmaas-cli-dev` deployment:
-
-```sh
-make functional
-```
-
-Run both live functional tests and retained contract-shape tests for upgrade regression:
-
-```sh
-make upgrade-regression
-```
-
-The functional harness obtains required secrets from OpenShift, starts a temporary `maas-api` port-forward, exercises API key lifecycle and metering/policy endpoints, and redacts generated key values from test failure output.
+Run `make test-all` and `go vet ./...` for local verification. See the
+[testing guide](docs/testing.md) for exact-binary checks and live-test boundaries.
