@@ -306,9 +306,9 @@ func (client *Client) Get(ctx context.Context, id string) (APIKey, error) {
 		DisableRedirects: true,
 	})
 	if err != nil {
-		return APIKey{}, err
+		return APIKey{}, safeExactKeyRequestError(err)
 	}
-	return decode[APIKey](response)
+	return decodeExactKey(response, id)
 }
 
 func (client *Client) Revoke(ctx context.Context, id string) (APIKey, error) {
@@ -319,10 +319,57 @@ func (client *Client) Revoke(ctx context.Context, id string) (APIKey, error) {
 		Method: http.MethodDelete, Path: "/v1/api-keys/" + id, Headers: client.identityHeaders(),
 		DisableRedirects: true,
 	})
-	if err != nil {
-		return APIKey{}, err
+	unconfirmed := func(cause error) (APIKey, error) {
+		return APIKey{}, fmt.Errorf("revocation of the requested API key could not be confirmed: %w. The change may have applied. Use keys get for the same key on the same MaaS endpoint with the same authorized identity and tenant before retrying.", cause)
 	}
-	return decode[APIKey](response)
+	if err != nil {
+		return unconfirmed(safeExactKeyRequestError(err))
+	}
+	key, err := decodeExactKey(response, id)
+	if err != nil {
+		return unconfirmed(err)
+	}
+	if key.Status != "revoked" {
+		return unconfirmed(fmt.Errorf("HTTP %d: revoke response status did not confirm revocation", response.StatusCode))
+	}
+	return key, nil
+}
+
+func decodeExactKey(response httpapi.Response, id string) (APIKey, error) {
+	if response.StatusCode != http.StatusOK {
+		return APIKey{}, fmt.Errorf("HTTP %d: expected HTTP 200 with key metadata", response.StatusCode)
+	}
+	var key APIKey
+	if err := json.Unmarshal(response.Body, &key); err != nil {
+		return APIKey{}, fmt.Errorf("HTTP %d: invalid key metadata response", response.StatusCode)
+	}
+	if key.ID == "" || key.ID != id {
+		return APIKey{}, fmt.Errorf("HTTP %d: response did not identify the requested key", response.StatusCode)
+	}
+	return key, nil
+}
+
+func safeExactKeyRequestError(err error) error {
+	var apiError httpapi.APIError
+	if errors.As(err, &apiError) {
+		// Retain the typed status while omitting server content and the
+		// unchecked opaque identifier from the diagnostic.
+		var wire struct {
+			ExceptionCode string `json:"exceptionCode"`
+		}
+		body := apiError.Body
+		apiError.Body = nil
+		// The strict-identity MaaS contract signals missing identity with
+		// this fixed code. Preserve the code without printing the backend's
+		// free-form message or other fields.
+		if apiError.StatusCode == http.StatusInternalServerError &&
+			json.Unmarshal(body, &wire) == nil && wire.ExceptionCode == "AUTH_FAILURE" {
+			apiError.Body = []byte("AUTH_FAILURE")
+		}
+		apiError.Path = "/v1/api-keys/{id}"
+		return apiError
+	}
+	return errors.New(mutationFailureDetail(err))
 }
 
 func (client *Client) Validate(ctx context.Context, key string) (ValidationResult, error) {

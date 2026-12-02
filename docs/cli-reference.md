@@ -173,9 +173,14 @@ enmaas keys config --json
 
 ### enmaas keys get ID
 
-Read one API key's metadata by ID. The identifier must be a single non-empty path segment; separators, whitespace, and encoded characters are rejected before any request.
+Read one API key's metadata by ID. The service must return HTTP 200 and
+metadata for the requested ID. The identifier must be a single non-empty
+path segment. Separators, whitespace and encoded characters are rejected
+before any request.
 
 `keys get` and `keys revoke` reject redirects so metadata verification and revocation stay bound to the exact key endpoint.
+Both commands reject a matching configured bearer in the ID position before
+contacting MaaS.
 
 ```sh
 enmaas keys get 00000000-0000-0000-0000-000000000000
@@ -183,7 +188,12 @@ enmaas keys get 00000000-0000-0000-0000-000000000000
 
 ### enmaas keys revoke ID
 
-Revoke one API key by ID. The identifier must be a single non-empty path segment; separators, whitespace, and encoded characters are rejected before any request.
+Revoke one API key by ID. The service must return HTTP 200 with the requested
+ID and explicit revoked status. If revocation cannot be confirmed, use
+`keys get` for that ID on the same MaaS endpoint with the same authorized
+identity and tenant before retrying. Only the matching ID with explicit
+revoked status confirms revocation on readback. The CLI sends no automatic
+retry or readback.
 
 ```sh
 enmaas keys revoke 00000000-0000-0000-0000-000000000000

@@ -185,7 +185,7 @@ func newKeysGetCommand() *cobra.Command {
 		Short:   "Get API key metadata",
 		Long:    "Read one API key's metadata by its ID.",
 		Example: "  enmaas keys get 00000000-0000-0000-0000-000000000000",
-		Args:    cobra.ExactArgs(1),
+		Args:    validateExactKeyArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			if RootOptionsFromCommand(command).Username == "" {
 				return fmt.Errorf("--username is required to get keys")
@@ -205,7 +205,7 @@ func newKeysRevokeCommand() *cobra.Command {
 		Short:   "Revoke an API key",
 		Long:    "Revoke one API key by its ID.",
 		Example: "  enmaas keys revoke 00000000-0000-0000-0000-000000000000",
-		Args:    cobra.ExactArgs(1),
+		Args:    validateExactKeyArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			if RootOptionsFromCommand(command).Username == "" {
 				return fmt.Errorf("--username is required to revoke keys")
@@ -217,6 +217,21 @@ func newKeysRevokeCommand() *cobra.Command {
 			return renderAPIKey(command, key)
 		},
 	}
+}
+
+func validateExactKeyArgs(command *cobra.Command, args []string) error {
+	if err := cobra.ExactArgs(1)(command, args); err != nil {
+		return err
+	}
+	id := args[0]
+	configuredToken := RootOptionsFromCommand(command).Token
+	// An explicit flag takes precedence for authentication. The environment
+	// value is still a credential even when the flag overrides it.
+	environmentToken := strings.TrimSpace(os.Getenv("ENMAAS_TOKEN"))
+	if id != "" && (id == configuredToken || id == environmentToken) {
+		return fmt.Errorf("expected a key identifier, not an authentication credential")
+	}
+	return nil
 }
 
 func newKeysValidateCommand() *cobra.Command {
