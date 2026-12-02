@@ -4,7 +4,7 @@ Usage:
   enmaas quota me [flags]
 
 Examples:
-  enmaas quota me --token $ENMAAS_TOKEN
+  enmaas quota me --json
 
 Flags:
   -h, --help   help for me
