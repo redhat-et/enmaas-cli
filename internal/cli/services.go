@@ -199,7 +199,7 @@ func newModelsCommand() *cobra.Command {
 			return nil
 		},
 	})
-	command.AddCommand(newModelsPublicCommand())
+	command.AddCommand(newModelsPublicCommand(), newModelsGatewayCommand())
 	return command
 }
 

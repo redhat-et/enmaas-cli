@@ -27,6 +27,8 @@ type Request struct {
 	Headers          map[string]string
 	DisableRedirects bool
 	SuccessStatuses  []int
+	// MaxResponseBytes bounds the decoded HTTP body when positive.
+	MaxResponseBytes int64
 }
 
 type Response struct {
@@ -104,6 +106,8 @@ func (client *Client) CredentialsOverlapIdentifier(identifier string, configured
 }
 
 var (
+	ErrResponseTooLarge = errors.New("response body exceeds the size limit")
+
 	// errCrossOriginRedirect is returned when a redirect would leave the
 	// initial request's origin. The untrusted destination URL is
 	// deliberately excluded from the message: it is server-controlled and
@@ -114,6 +118,12 @@ var (
 	// Go's default redirect policy that a custom callback replaces.
 	errTooManyRedirects = errors.New("stopped after 10 redirects")
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
 
 // transportError wraps a failure from the underlying HTTP client with a
 // safe user-facing diagnostic. See the wrapping site in Do for rationale.
@@ -333,6 +343,22 @@ func (client *Client) Do(ctx context.Context, request Request) (Response, error)
 		httpClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
+		if request.MaxResponseBytes > 0 {
+			// net/http parses Location before consulting CheckRedirect.
+			// Ignore it for bounded, redirect-disabled calls so even a
+			// malformed Location leaves the original status available.
+			transport := httpClient.Transport
+			if transport == nil {
+				transport = http.DefaultTransport
+			}
+			httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := transport.RoundTrip(req)
+				if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+					resp.Header.Del("Location")
+				}
+				return resp, err
+			})
+		}
 	} else {
 		// Redirects are followed only within the request's origin, and
 		// chains are bounded by Go's standard ten-redirect limit, which a
@@ -402,11 +428,30 @@ func (client *Client) Do(ctx context.Context, request Request) (Response, error)
 	}
 	defer httpResponse.Body.Close()
 
-	responseBody, err := io.ReadAll(httpResponse.Body)
-	if err != nil {
-		return Response{}, fmt.Errorf("read response: %w", err)
+	response := Response{StatusCode: httpResponse.StatusCode, Headers: httpResponse.Header}
+	if request.MaxResponseBytes > 0 {
+		limited := &io.LimitedReader{R: httpResponse.Body, N: request.MaxResponseBytes}
+		responseBody, readErr := io.ReadAll(limited)
+		if readErr == nil && limited.N == 0 {
+			var extra [1]byte
+			if _, readErr = io.ReadFull(httpResponse.Body, extra[:]); readErr == nil {
+				return response, ErrResponseTooLarge
+			}
+			if readErr == io.EOF {
+				readErr = nil
+			}
+		}
+		if readErr != nil {
+			return response, fmt.Errorf("read response: %s", transportDetail(readErr))
+		}
+		response.Body = responseBody
+	} else {
+		responseBody, err := io.ReadAll(httpResponse.Body)
+		if err != nil {
+			return Response{}, fmt.Errorf("read response: %w", err)
+		}
+		response.Body = responseBody
 	}
-	response := Response{StatusCode: httpResponse.StatusCode, Body: responseBody, Headers: httpResponse.Header}
 	success := httpResponse.StatusCode >= 200 && httpResponse.StatusCode < 300
 	for _, status := range request.SuccessStatuses {
 		if httpResponse.StatusCode == status {
@@ -419,7 +464,7 @@ func (client *Client) Do(ctx context.Context, request Request) (Response, error)
 			Method:     request.Method,
 			StatusCode: httpResponse.StatusCode,
 			Path:       request.Path,
-			Body:       client.RedactCredentials(responseBody),
+			Body:       client.RedactCredentials(response.Body),
 		}
 	}
 	return response, nil

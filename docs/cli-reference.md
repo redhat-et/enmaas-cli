@@ -32,6 +32,7 @@ endpoint and the credential for the operation.
 | `usage user/report` | PriceTag usage-report bearer. |
 | `models list` | PriceTag model-catalog bearer. |
 | `models public` | Standalone gateway origin exposing the public catalog. The CLI sends no credential. |
+| `models gateway` | Explicit HTTPS Praxis gateway origin. The CLI sends only the recipient inference key supplied through `--key-file`. |
 | `policy decide` | PriceTag internal policy bearer. The decision may write an audit record. |
 | `users create/list/bulk-create/deactivate/reactivate` | PriceTag partner user-management bearer. |
 | `users provision` | PriceTag management operator bearer. Route registration and access depend on the deployment. |
@@ -263,6 +264,22 @@ JSON retains the values returned by the service.
 ```sh
 enmaas --server https://gateway.example.com:8443 models public --json
 ```
+
+### enmaas models gateway
+
+List models advertised by an authenticated Praxis gateway using its OpenAI-format `GET /v1/models` endpoint. Use the approved HTTPS gateway origin as an explicit `--server`, with no base path. Supply one bare recipient inference key in a regular file through `--key-file`. The file limit is 16 KiB.
+
+Use a directory whose entries only trusted users can modify, and restrict the key file to its owner, for example with mode `0600` on Linux or macOS. Stable symlinks are supported when their targets and the directories used to resolve them are trusted. On Linux and macOS the CLI compares the file identity from its initial inspection with the opened descriptor. This detects a different file at open and cannot protect against every filesystem race, including changes before the initial inspection or concurrent writes to the same file.
+
+Linux and macOS use a nonblocking open to avoid hanging if a FIFO replaces the path during open. Other Unix builds use the same open flags. Non-Unix builds use an ordinary open. On Windows, Go can look up the initial file identity by path at comparison time. Builds outside Linux and macOS have no established equivalent protection against concurrent file replacement.
+
+```sh
+enmaas models gateway --server https://gateway.example.com --key-file recipient.key --json
+```
+
+Use `--ca-file` to supplement system trust when the gateway uses a private CA. The command verifies the server certificate and hostname and refuses redirects. It rejects `--token`, ignores `ENMAAS_TOKEN`, and sends the recipient key as the only credential. It rejects Go HTTP/2 debug tracing before processing the key file. It reports HTTP status when available and bounds response reads to 1 MiB.
+
+A catalog can be empty. The list shows advertised models, and actual inference authorization depends on the gateway's policy and quota. Use `models public` for an anonymous Mini catalog and `models list` for the PriceTag catalog. This command has offline fixture coverage. See the [capability matrix](capability-matrix.md) for release-profile verification.
 
 ### enmaas policy
 

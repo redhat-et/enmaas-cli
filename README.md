@@ -1,10 +1,11 @@
 # EnMaaS CLI
 
 `enmaas` is a Go command-line client for MaaS API keys and PriceTag account,
-usage, policy and quota APIs. It also reads the anonymous model catalog exposed
-by supported standalone gateways. The CLI covers API management across
-supported Podman and OpenShift profiles. Use the platform's deployment tooling
-for installation and lifecycle operations on the services themselves.
+usage, policy and quota APIs. It reads anonymous model catalogs on supported
+standalone gateways and authenticated model catalogs on Praxis gateways. The
+CLI covers API management across supported Podman and OpenShift profiles. Use
+the platform's deployment tooling for service installation and lifecycle
+operations.
 
 ## Install
 
@@ -57,7 +58,11 @@ enmaas --server "$METERING_URL" health --json
 enmaas --server "$GATEWAY_ORIGIN" models public --json
 ```
 
-Use the [CLI reference](docs/cli-reference.md) for all 22 commands, credential
+Use [models gateway](docs/cli-reference.md#enmaas-models-gateway) with an
+approved HTTPS origin and a recipient key file to read the authenticated
+Praxis catalog.
+
+Use the [CLI reference](docs/cli-reference.md) for all 23 commands, credential
 selection, flags, environment variables and custom CA setup. See the
 [onboarding runbook](docs/onboarding.md) for managed user provisioning,
 credential delivery and recovery.
