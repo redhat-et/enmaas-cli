@@ -274,11 +274,168 @@ func TestHealthAndReadyOmitBearerCredentials(t *testing.T) {
 // unauthenticated by design, so a configured token must never reach the
 // gateway), the verified gateway response schema, the empty-catalog
 // success case, and both output modes.
+func TestModelsPublicCommand(t *testing.T) {
+	var sawAuthorization bool
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/v1/models" {
+			t.Errorf("request = %s %s", request.Method, request.URL.Path)
+		}
+		if request.Header.Get("Authorization") != "" {
+			sawAuthorization = true
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"object":"list","data":[{"id":"mock/fixture","object":"model","created":0,"owned_by":"mock","praxis":{"provider":"mock","upstream_model":"fixture","context":8192,"output":4096,"apis":["openai"]}}]}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--token", "model-catalog-credential", "models", "public"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if sawAuthorization {
+		t.Error("the public catalog endpoint received a credential")
+	}
+	if !strings.Contains(stdout.String(), "mock/fixture") || !strings.Contains(stdout.String(), "ID  OWNER") {
+		t.Errorf("output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	command = cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--token", "model-catalog-credential", "--json", "models", "public"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	var value map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &value); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if value["object"] != "list" {
+		t.Errorf("object = %#v, want list", value["object"])
+	}
+	data, ok := value["data"].([]any)
+	if !ok || len(data) != 1 {
+		t.Fatalf("data = %#v, want one entry", value["data"])
+	}
+	entry, ok := data[0].(map[string]any)
+	if !ok {
+		t.Fatalf("data entry = %#v, want an object", data[0])
+	}
+	if entry["id"] != "mock/fixture" || entry["object"] != "model" || entry["owned_by"] != "mock" {
+		t.Errorf("entry = %#v", entry)
+	}
+	// The pinned gateway emits created: 0; the zero value must be preserved
+	// in CLI JSON output rather than omitted.
+	created, present := entry["created"]
+	if !present || created != float64(0) {
+		t.Errorf("created = %#v (present=%v), want an explicit 0", created, present)
+	}
+	praxis, ok := entry["praxis"].(map[string]any)
+	if !ok {
+		t.Fatalf("praxis = %#v, want an object", entry["praxis"])
+	}
+	if praxis["provider"] != "mock" || praxis["upstream_model"] != "fixture" ||
+		praxis["context"] != float64(8192) || praxis["output"] != float64(4096) {
+		t.Errorf("praxis = %#v", praxis)
+	}
+	if apis, ok := praxis["apis"].([]any); !ok || len(apis) != 1 || apis[0] != "openai" {
+		t.Errorf("praxis.apis = %#v", praxis["apis"])
+	}
+}
+
 // TestModelsPublicCommandEmptyCatalog verifies an empty public catalog is a
 // successful, well-formed result rather than an error.
+func TestModelsPublicCommandEmptyCatalog(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"object":"list","data":[]}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--json", "models", "public"})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	var value map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &value); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if data, ok := value["data"].([]any); !ok || len(data) != 0 {
+		t.Errorf("data = %#v, want an empty array", value["data"])
+	}
+}
+
 // TestModelsPublicCommandFailures verifies unsupported, unavailable, and
 // malformed responses surface as errors without disclosing the configured
 // credential.
+func TestModelsPublicCommandFailures(t *testing.T) {
+	const marker = "synthetic-model-catalog-credential"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"unsupported endpoint", http.StatusNotFound, "Route not available", "404"},
+		{"service unavailable", http.StatusServiceUnavailable, "model catalog unavailable", "503"},
+		{"unauthorized", http.StatusUnauthorized, "unauthorized", "401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				http.Error(writer, tc.body, tc.status)
+			}))
+			defer server.Close()
+
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			command.SetArgs([]string{"--server", server.URL, "--token", marker, "models", "public"})
+			err := command.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Execute() error = %v, want status %s surfaced", err, tc.want)
+			}
+			if strings.Contains(err.Error(), marker) || strings.Contains(stdout.String(), marker) || strings.Contains(stderr.String(), marker) {
+				t.Error("failure output disclosed the credential")
+			}
+		})
+	}
+
+	// Malformed-but-successful bodies the generic decoder would tolerate:
+	// the public catalog contract requires a list discriminator, a present
+	// non-null data array, and identified entries.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty body", ""},
+		{"null body", "null"},
+		{"empty object", "{}"},
+		{"wrong discriminator", `{"object":"catalog","data":[]}`},
+		{"missing data", `{"object":"list"}`},
+		{"null data", `{"object":"list","data":null}`},
+		{"entry without identifier", `{"object":"list","data":[{"id":"  "}]}`},
+		{"typed entry", `{"object":"list","data":[{"id":7}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.Header().Set("Content-Type", "application/json")
+				_, _ = writer.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			command.SetArgs([]string{"--server", server.URL, "models", "public"})
+			if err := command.Execute(); err == nil {
+				t.Fatalf("Execute() error = nil, want %q rejected", tc.body)
+			}
+		})
+	}
+}
+
 func TestModelsAndPolicyCommands(t *testing.T) {
 	server := meteringServer(t, func(method, path string, body []byte) {})
 	defer server.Close()

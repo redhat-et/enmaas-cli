@@ -19,6 +19,15 @@ go install ./cmd/enmaas
 
 ## Commands
 
+Point `--server` at the approved endpoint for the command. For example,
+`health` checks the metering service and `models public` reads the gateway's
+configured public catalog.
+
+```sh
+enmaas --server "$METERING_URL" health --json
+enmaas --server "$GATEWAY_ORIGIN" models public --json
+```
+
 See the [complete CLI reference](docs/cli-reference.md) for every command and flag.
 
 ```text

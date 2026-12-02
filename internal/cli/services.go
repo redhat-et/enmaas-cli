@@ -194,7 +194,36 @@ func newModelsCommand() *cobra.Command {
 			return nil
 		},
 	})
+	command.AddCommand(newModelsPublicCommand())
 	return command
+}
+
+func newModelsPublicCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "public",
+		Short: "List the standalone gateway's public model catalog",
+		Long: "List the public model catalog served by a standalone EnMaaS gateway (GET /v1/models). " +
+			"The endpoint is unauthenticated: no credential is sent, and a configured token is never forwarded to the gateway. " +
+			"Point --server at the gateway origin. The catalog lists the models the deployment is configured to route; " +
+			"it is not proof of any recipient's model entitlement. Use models list for the metering service's " +
+			"credential-protected catalog.",
+		Example: "  enmaas --server https://gateway.example.com:8443 models public --json",
+		Args:    cobra.NoArgs,
+		RunE: func(command *cobra.Command, args []string) error {
+			catalog, err := healthClient(command).PublicModels(command.Context())
+			if err != nil {
+				return err
+			}
+			if RootOptionsFromCommand(command).JSON {
+				return writeJSON(command, catalog)
+			}
+			writeLines(command, "ID  OWNER")
+			for _, model := range catalog.Data {
+				writeLines(command, fmt.Sprintf("%s  %s", model.ID, model.OwnedBy))
+			}
+			return nil
+		},
+	}
 }
 
 func newPolicyCommand() *cobra.Command {

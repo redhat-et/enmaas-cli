@@ -5,6 +5,7 @@ Usage:
 
 Available Commands:
   list        List available models
+  public      List the standalone gateway's public model catalog
 
 Flags:
   -h, --help   help for models

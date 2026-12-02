@@ -31,6 +31,7 @@ endpoint and the credential for the operation.
 | `keys validate` | Internal MaaS endpoint. Supply a complete key through `--key-file` or `--key`. The key is sent in the request body. Prefer a restricted file. |
 | `usage user/report` | PriceTag usage-report bearer. |
 | `models list` | PriceTag model-catalog bearer. |
+| `models public` | Standalone gateway origin exposing the public catalog. The CLI sends no credential. |
 | `policy decide` | PriceTag internal policy bearer. The decision may write an audit record. |
 | `users create/list/bulk-create/deactivate/reactivate` | PriceTag partner user-management bearer. |
 | `users provision` | PriceTag management operator bearer. Route registration and access depend on the deployment. |
@@ -230,6 +231,14 @@ List every available model.
 
 ```sh
 enmaas models list --json
+```
+
+### enmaas models public
+
+List the public model catalog served by a standalone EnMaaS gateway (`GET /v1/models`). Point `--server` at the gateway origin. The CLI sends no credential. The response lists the deployment's configured models. Recipient entitlement requires its own policy and inference checks.
+
+```sh
+enmaas --server https://gateway.example.com:8443 models public --json
 ```
 
 ### enmaas policy

@@ -87,6 +87,35 @@ type ModelCatalogResponse struct {
 	Data   []ModelCatalogEntry `json:"data"`
 }
 
+// PublicModel is one entry of a standalone gateway's public model catalog.
+// The gateway renders the deployment's configured models in the OpenAI
+// list style, with the deployment's routing metadata under praxis.
+type PublicModel struct {
+	ID     string `json:"id"`
+	Object string `json:"object,omitempty"`
+	// Created has no omitempty: the pinned gateway emits created: 0, and
+	// that valid zero value must be preserved in CLI JSON output.
+	Created int64              `json:"created"`
+	OwnedBy string             `json:"owned_by,omitempty"`
+	Praxis  *PublicModelPraxis `json:"praxis,omitempty"`
+}
+
+// PublicModelPraxis carries a public catalog entry's routing metadata.
+type PublicModelPraxis struct {
+	Provider      string   `json:"provider,omitempty"`
+	UpstreamModel string   `json:"upstream_model,omitempty"`
+	Context       int64    `json:"context,omitempty"`
+	Output        int64    `json:"output,omitempty"`
+	Apis          []string `json:"apis,omitempty"`
+}
+
+// PublicModelCatalog is the standalone gateway's public model catalog
+// (GET /v1/models).
+type PublicModelCatalog struct {
+	Object string        `json:"object"`
+	Data   []PublicModel `json:"data"`
+}
+
 type PolicySubject struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
@@ -271,6 +300,35 @@ func (client *Client) UsageReport(ctx context.Context, request UsageReportReques
 		return PartnerUsersUsageReport{}, err
 	}
 	return decode[PartnerUsersUsageReport](response)
+}
+
+// PublicModels reads the standalone gateway's public model catalog
+// (GET /v1/models, an unauthenticated endpoint). The response is held to
+// the gateway's specific contract — a list discriminator, a present
+// non-null data array, and identified entries — because the generic
+// decoder tolerates empty, null, and structureless bodies that a
+// misrouted endpoint could return.
+func (client *Client) PublicModels(ctx context.Context) (PublicModelCatalog, error) {
+	response, err := client.transport.Do(ctx, httpapi.Request{Method: http.MethodGet, Path: "/v1/models"})
+	if err != nil {
+		return PublicModelCatalog{}, err
+	}
+	catalog, err := decode[PublicModelCatalog](response)
+	if err != nil {
+		return PublicModelCatalog{}, err
+	}
+	if catalog.Object != "list" {
+		return PublicModelCatalog{}, fmt.Errorf("public model catalog: unexpected object discriminator %q", catalog.Object)
+	}
+	if catalog.Data == nil {
+		return PublicModelCatalog{}, errors.New("public model catalog: missing or null data array")
+	}
+	for _, model := range catalog.Data {
+		if strings.TrimSpace(model.ID) == "" {
+			return PublicModelCatalog{}, errors.New("public model catalog: model entry without an identifier")
+		}
+	}
+	return catalog, nil
 }
 
 func (client *Client) Models(ctx context.Context) (ModelCatalogResponse, error) {
