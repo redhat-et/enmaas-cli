@@ -114,7 +114,7 @@ func newUsersBulkCreateCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if key.ID == "" || key.Key == "" || key.Name != keyName || key.Username != strings.ToLower(strings.TrimSpace(email)) {
+				if key.ID == "" || key.Key == "" || key.Name != keyName || key.Username != strings.TrimSpace(email) {
 					return fmt.Errorf("partner key service returned an incomplete or mismatched response; reconcile the created user before retrying")
 				}
 				createdKeys++

@@ -39,8 +39,12 @@ func TestUsersCreateCommand(t *testing.T) {
 }
 
 func TestUsersBulkCreateCommandCreatesKeys(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy_flags_%t", legacy), func(t *testing.T) {
+	for _, tc := range []struct {
+		legacy bool
+		prefix string
+	}{{false, "cli-bulk"}, {true, "cli-bulk"}, {false, "TeamA"}} {
+		legacy := tc.legacy
+		t.Run(fmt.Sprintf("%s_legacy_flags_%t", tc.prefix, legacy), func(t *testing.T) {
 			var mu sync.Mutex
 			users := map[string]string{}
 			minted := map[string]bool{}
@@ -94,7 +98,7 @@ func TestUsersBulkCreateCommandCreatesKeys(t *testing.T) {
 			defer server.Close()
 			var stdout, stderr bytes.Buffer
 			command := cli.NewRootCommand(&stdout, &stderr)
-			args := []string{"--json", "--server", server.URL, "--token", "user-token", "users", "bulk-create", "--count", "3", "--email-prefix", "cli-bulk", "--create-keys"}
+			args := []string{"--json", "--server", server.URL, "--token", "user-token", "users", "bulk-create", "--count", "3", "--email-prefix", tc.prefix, "--create-keys"}
 			if legacy {
 				args = append(args, "--maas-server", direct.URL, "--maas-username", "admin", "--maas-groups", "GE")
 			}
