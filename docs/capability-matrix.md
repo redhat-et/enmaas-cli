@@ -1,6 +1,6 @@
 # EnMaaS CLI capability matrix
 
-This matrix covers all 23 operational commands on the Praxis branch. It
+This matrix covers all 26 operational commands, including the standalone registry. It
 separates historical live results from draft release profiles. See the [CLI reference](cli-reference.md)
 for endpoint and credential requirements and the [testing guide](testing.md)
 for offline acceptance.
@@ -61,6 +61,38 @@ live and source evidence.
 | 21 | `quota get` | LV (incl. 5.3C administrator success) | UQ | SV+UQ | LV | LV | SV+UQ |
 | 22 | `quota set` | SV+UQ | UQ | SV+UQ | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token |
 | 23 | `models gateway` | UQ | UQ | UQ | UQ | UQ | UQ |
+
+## Standalone registry qualification
+
+The three registry commands bring the operational total to 26. Their current
+RHEL result is separate from the six historical profiles above; those
+profiles were not retested with the new registry.
+
+| # | Command | Current RHEL registry | Offline coverage |
+|---|---|---|---|
+| 24 | `models register` | **LV** — compiled CLI registration succeeded through the real registry, authenticated GPU backend probe and gateway activation. | OF |
+| 25 | `models registered` | **LV** — fresh compiled CLI returned the exact empty registry catalog before registration. | OF |
+| 26 | `models unregister` | **UQ** — live CLI removal and UI re-registration are pending. | OF |
+
+These results were reported by the live qualification operator on 2026-12-02.
+The registry was reached through an SSH tunnel to its RHEL loopback listener
+on port 18088 using the separate root operator bearer. Independent registry
+checks returned 401 for anonymous and invalid authentication, 200 for the
+valid operator, and 403 for a foreign Origin. Direct GPU Chat and Responses
+usage and rejection of an invalid backend key with 401 also passed. Full
+gateway inference qualification is still in progress; direct GPU results do
+not establish the gateway's complete policy, metering or inference behavior.
+Browser authentication and UI re-registration have no completed result here.
+
+The verified contract uses HTTP backend origins at allowlisted RFC1918 IPv4
+addresses and ports, preconfigured credential aliases matching
+`^[a-z][a-z0-9_-]{0,31}$`, and prices from 0 through 999999.9999 with at most
+four decimal places. The input rate is flat across all input, including cache.
+Use `--timeout 3m` for registration and removal. The CLI sends exactly eight
+definition fields and resolves neither backend secrets nor cache price fields.
+See [registry command reference](cli-reference.md#enmaas-models-register).
+No live result is claimed for the client's optional HTTPS registry transport;
+its custom-CA behavior has offline coverage.
 
 ## How to use the recorded evidence
 

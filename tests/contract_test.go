@@ -10,6 +10,7 @@ import (
 
 	"github.com/rcook/enmaas-cli/internal/apikeys"
 	"github.com/rcook/enmaas-cli/internal/metering"
+	"github.com/rcook/enmaas-cli/internal/modelregistry"
 	"github.com/rcook/enmaas-cli/internal/praxis"
 )
 
@@ -23,6 +24,10 @@ func TestContractShapes(t *testing.T) {
 		{name: "api key create", fixture: "contracts/api-key-create.json", responseType: reflect.TypeOf(apikeys.CreateResponse{}), value: apikeys.CreateResponse{}},
 		{name: "model catalog", fixture: "contracts/model-catalog.json", responseType: reflect.TypeOf(metering.ModelCatalogResponse{}), value: metering.ModelCatalogResponse{}},
 		{name: "public model catalog", fixture: "contracts/public-model-catalog.json", responseType: reflect.TypeOf(metering.PublicModelCatalog{}), value: metering.PublicModelCatalog{}},
+		{name: "registry catalog", fixture: "contracts/registry-catalog.json", responseType: reflect.TypeOf(modelregistry.Catalog{}), value: modelregistry.Catalog{}},
+		{name: "registry registration", fixture: "contracts/registry-registration.json", responseType: reflect.TypeOf(modelregistry.Registration{}), value: modelregistry.Registration{}},
+		{name: "registry removal", fixture: "contracts/registry-removal.json", responseType: reflect.TypeOf(modelregistry.Removal{}), value: modelregistry.Removal{}},
+		{name: "registry definition", fixture: "contracts/registry-definition.json", responseType: reflect.TypeOf(modelregistry.Definition{}), value: modelregistry.Definition{}},
 		{name: "gateway model catalog", fixture: "contracts/gateway-model-catalog.json", responseType: reflect.TypeOf(praxis.ModelCatalog{}), value: praxis.ModelCatalog{}},
 		{name: "usage report", fixture: "contracts/usage-report.json", responseType: reflect.TypeOf(metering.PartnerUsersUsageReport{}), value: metering.PartnerUsersUsageReport{}},
 		{name: "policy decision", fixture: "contracts/policy-decision.json", responseType: reflect.TypeOf(metering.PolicyDecision{}), value: metering.PolicyDecision{}},

@@ -1,0 +1,22 @@
+Remove a model from the standalone registry using a root operator bearer token. If confirmation fails, reconcile with models registered before retrying.
+
+Usage:
+  enmaas models unregister ID [flags]
+
+Examples:
+  enmaas --server http://127.0.0.1:18088 --timeout 3m models unregister org/qwen:mini
+
+Flags:
+  -h, --help   help for unregister
+
+Global Flags:
+      --ca-file string     PEM file of certificate authorities that supplement system trust
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --origin string      public management origin sent as the Origin header on session-authenticated requests
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username
