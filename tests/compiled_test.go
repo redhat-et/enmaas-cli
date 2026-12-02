@@ -4,6 +4,7 @@ package tests
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -20,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -102,6 +104,15 @@ func TestCompiledCLI(t *testing.T) {
 	})
 	t.Run("private CA trust", testCompiledPrivateCATrust)
 	t.Run("untrusted certificate rejection", testCompiledUntrustedCertificate)
+	t.Run("gateway catalog help", func(t *testing.T) {
+		shortHelp := runCompiledCLI(t, "models", "gateway", "-h")
+		longHelp := runCompiledCLI(t, "models", "gateway", "--help")
+		if shortHelp != longHelp || !strings.Contains(longHelp, "--key-file") ||
+			!strings.Contains(longHelp, "advertised models") {
+			t.Fatal("gateway catalog help is inconsistent or incomplete")
+		}
+	})
+	t.Run("gateway tracing guard", testCompiledGatewayTracingGuard)
 
 	t.Run("short and long help", func(t *testing.T) {
 		shortHelp := runCompiledCLI(t, "-h")
@@ -115,6 +126,80 @@ func TestCompiledCLI(t *testing.T) {
 			t.Fatalf("short and long help differ\n-h:\n%s\n--help:\n%s", shortHelp, longHelp)
 		}
 	})
+}
+
+func testCompiledGatewayTracingGuard(t *testing.T) {
+	const diagnostic = "enmaas: models gateway refuses HTTP/2 debug tracing. Disable it in GODEBUG and retry.\n"
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected HTTP request from tracing test")
+	}))
+	// Count TCP connections without offering TLS or accepting a credential.
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.Start()
+	t.Cleanup(server.Close)
+	origin := "https://" + server.Listener.Addr().String()
+	missing := filepath.Join(t.TempDir(), "missing-recipient.key")
+	keyFile := writeKeyCredentialFile(t, "synthetic-tracing-guard-recipient")
+
+	for _, tc := range []struct {
+		name, debug string
+		unsafe      bool
+	}{
+		{"verbose", "http2debug=1", true},
+		{"frame", "http2debug=2", true},
+		{"combined", "gctrace=0,http2debug=2,panicnil=0", true},
+		{"repeated", "http2debug=0,http2debug=1,http2debug=0", true},
+		{"malformed active prefix", "http2debug=10", true},
+		{"malformed active name", "prefix-http2debug=2,sentinel=synthetic", true},
+		{"disabled", "http2debug=0", false},
+		{"malformed inactive value", "http2debug=01", false},
+		{"malformed inactive spacing", "http2debug =2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type keyPath struct {
+				name, file string
+				alsoCA     bool
+			}
+			paths := []keyPath{{name: "missing file", file: missing}}
+			if tc.unsafe {
+				paths = append(paths, keyPath{name: "valid file", file: keyFile})
+			}
+			if tc.name == "verbose" {
+				paths = append(paths, keyPath{name: "key file also supplied as CA", file: keyFile, alsoCA: true})
+			}
+			for _, path := range paths {
+				t.Run(path.name, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					args := []string{"models", "gateway", "--server", origin, "--key-file", path.file}
+					if path.alsoCA {
+						args = append(args, "--ca-file", path.file)
+					}
+					command := exec.CommandContext(ctx, compiledBinary, args...)
+					command.Env = append(podmanChildEnv(nil), "GODEBUG="+tc.debug)
+					var stdout, stderr bytes.Buffer
+					command.Stdout, command.Stderr = &stdout, &stderr
+					want := "enmaas: cannot read recipient --key-file\n"
+					if tc.unsafe {
+						want = diagnostic
+					}
+					err := command.Run()
+					if err == nil || ctx.Err() != nil || command.ProcessState == nil ||
+						command.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != want {
+						t.Fatal("expected a fixed diagnostic before credential-file processing or network activity")
+					}
+				})
+			}
+		})
+	}
+	if connections.Load() != 0 {
+		t.Fatal("a tracing preflight case initiated a connection")
+	}
 }
 
 func runCompiledCLI(t *testing.T, arguments ...string) string {

@@ -4,6 +4,7 @@ Usage:
   enmaas models [command]
 
 Available Commands:
+  gateway     List models advertised by an authenticated Praxis gateway
   list        List available models
   public      List the standalone gateway's public model catalog
 

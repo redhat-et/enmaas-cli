@@ -1,7 +1,7 @@
 # EnMaaS CLI capability matrix
 
-This matrix covers the 22 core commands on the hardening branch. It separates
-historical live results from draft release profiles. See the [CLI reference](cli-reference.md)
+This matrix covers all 23 operational commands on the Praxis branch. It
+separates historical live results from draft release profiles. See the [CLI reference](cli-reference.md)
 for endpoint and credential requirements and the [testing guide](testing.md)
 for offline acceptance.
 
@@ -60,6 +60,7 @@ live and source evidence.
 | 20 | `quota me` | LV | LV | LV | UNS | LV | UNS |
 | 21 | `quota get` | LV (incl. 5.3C administrator success) | UQ | SV+UQ | LV | LV | SV+UQ |
 | 22 | `quota set` | SV+UQ | UQ | SV+UQ | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token |
+| 23 | `models gateway` | UQ | UQ | UQ | UQ | UQ | UQ |
 
 ## How to use the recorded evidence
 
@@ -74,10 +75,10 @@ live and source evidence.
 - Ledger reconciliation on ARM64 and the AMD64 fallback proves usage
   attribution for the observed events. The dedicated usage-report commands
   need their own endpoint and credential qualification.
-- `models public` shows the gateway's configured catalog. `models list`
-  needs PriceTag's separate catalog route. Its availability varies with the
-  deployment. A model shown in either catalog does not establish a user's
-  inference entitlement.
+- `models public` shows the gateway's configured public catalog. `models list`
+  reads PriceTag's separate catalog route where it is available.
+  `models gateway` reads the authenticated Praxis catalog. Each catalog lists
+  advertised models. Verify inference entitlement separately.
 - Historical bulk-creation evidence is account-only. The optional synthetic
   key creation has offline coverage. See the [onboarding runbook](onboarding.md)
   for real-user issuance.
@@ -101,7 +102,9 @@ configurations.
   bulk revocation. Selecting it requires a supported offboarding contract
   and an approved Mini startup and migration path. Earlier Go-based results
   apply to their own pins.
-- **Exact-stack Helm** — remains unqualified. Preliminary Helm evidence
+- **Exact-stack Helm** — remains unqualified. The authenticated Praxis
+  catalog contract for `models gateway` is source-verified at `b66956d6`
+  and the CLI is verified with offline fixtures. Preliminary Helm evidence
   and local inference-contract checks have separate scope. The paired live
   R2B retest remains on hold.
 - **PriceTag F1** — failed issuance tracking can leave compensating

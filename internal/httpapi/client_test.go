@@ -549,3 +549,23 @@ func TestRedirectPolicyErrorsOmitUntrustedDestinations(t *testing.T) {
 		t.Errorf("prohibited redirect destination received %d request(s)", requests)
 	}
 }
+
+func TestClientResponseLimitIsRequestScoped(t *testing.T) {
+	const payload = "response content"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer server.Close()
+	client := httpapi.New(server.URL, "", 5*time.Second)
+	request := httpapi.Request{Method: http.MethodGet, Path: "/test", MaxResponseBytes: 4}
+	response, err := client.Do(context.Background(), request)
+	if !errors.Is(err, httpapi.ErrResponseTooLarge) || response.StatusCode != http.StatusOK || len(response.Body) != 0 {
+		t.Fatal("bounded read did not stop with the known HTTP status and no partial body")
+	}
+
+	request.MaxResponseBytes = 0
+	response, err = client.Do(context.Background(), request)
+	if err != nil || string(response.Body) != payload {
+		t.Fatal("response limit affected the subsequent unbounded request")
+	}
+}
