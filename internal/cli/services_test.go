@@ -472,6 +472,44 @@ func (w *catalogOutput) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+func TestModelsListStopsOnOutputFailure(t *testing.T) {
+	writeError := errors.New("synthetic destination failure")
+	for _, tc := range []struct {
+		name    string
+		failAt  int
+		failure error
+	}{
+		{"header error", 1, writeError},
+		{"header short write", 1, nil},
+		{"row error", 2, writeError},
+		{"row short write", 2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v1/models" ||
+					r.Header.Get("Authorization") != "Bearer synthetic-catalog-token" {
+					t.Error("unexpected authenticated catalog request")
+				}
+				_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"alpha","owned_by":"test"},{"id":"beta"}]}`)
+			}))
+			defer server.Close()
+			output := &catalogOutput{failAt: tc.failAt, failure: tc.failure}
+			cmd := cli.NewRootCommand(output, io.Discard)
+			cmd.SetArgs([]string{"--server", server.URL, "--token", "synthetic-catalog-token", "models", "list"})
+			want := tc.failure
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if err := cmd.Execute(); !errors.Is(err, want) || output.attempts != tc.failAt || requests.Load() != 1 {
+				t.Fatalf("got %d requests, %d write attempts and error %v; want one request, %d writes and %v",
+					requests.Load(), output.attempts, err, tc.failAt, want)
+			}
+		})
+	}
+}
+
 func TestModelsPublicStopsOnOutputFailure(t *testing.T) {
 	writeError := errors.New("synthetic destination failure")
 	for _, tc := range []struct {

@@ -188,9 +188,13 @@ func newModelsCommand() *cobra.Command {
 			if RootOptionsFromCommand(command).JSON {
 				return writeJSON(command, models)
 			}
-			writeLines(command, "ID  OWNER")
+			if err := writeLines(command, "ID  OWNER"); err != nil {
+				return err
+			}
 			for _, model := range models.Data {
-				writeLines(command, fmt.Sprintf("%s  %s", model.ID, model.OwnedBy))
+				if err := writeLines(command, fmt.Sprintf("%s  %s", model.ID, model.OwnedBy)); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
