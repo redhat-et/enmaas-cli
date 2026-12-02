@@ -295,9 +295,9 @@ ssh -N -L 127.0.0.1:18088:127.0.0.1:18088 operator@registry.example.com
 Register with a three-minute timeout for backend probing and gateway activation:
 
 ```sh
-enmaas --server http://127.0.0.1:18088 --timeout 3m models register org/qwen:mini \
-  --upstream-model Qwen/Qwen3 --endpoint http://10.0.0.4:8000 \
-  --credential qwen --input-usd-per-million 0 --output-usd-per-million 0 --json
+enmaas --server http://127.0.0.1:18088 --timeout 3m models register local/qwen3.8-27b-int4 \
+  --upstream-model qwen3.8-27b-int4 --endpoint http://10.0.0.4:8000 \
+  --credential qwen --input-usd-per-million 0.10 --output-usd-per-million 0.30 --json
 ```
 
 | Flag | Meaning |
@@ -318,6 +318,8 @@ Registry server URLs must be origins without user info, paths, queries or fragme
 
 All registry commands refuse redirects, reject Go HTTP/2 debug tracing, bound responses to 1 MiB, and suppress untrusted error payloads. Mutations are not retried. Missing or malformed confirmation is reported as an unconfirmed mutation: reconcile with `models registered` before retrying. See the [capability matrix](capability-matrix.md#standalone-registry-qualification) for the live evidence scope.
 
+The repaired RHEL evaluation candidate at Mini `fad55f5` passed the CLI/UI model lifecycle, all 20 gateway checks, ledger/quota agreement, restart persistence, unserved-model rejection without changes, and activation rollback restoring files, permissions and the previous price without pending transactions. This is evidence for the tested evaluation candidate, not production readiness or OpenShift qualification. The example uses the tested upstream name and public ID with illustrative private addressing and rates; replace them with your approved backend origin and prices.
+
 ### enmaas models registered
 
 Read complete standalone registry definitions with authenticated `GET /api/v1/models`. Requires the root operator bearer and registry URL rules above. JSON output is `{"models":[<definition>,...]}`; an empty array is valid. Text output includes all eight definition fields, including the credential alias.
@@ -331,7 +333,7 @@ enmaas --server http://127.0.0.1:18088 models registered --json
 Remove a standalone registration with authenticated `DELETE /api/v1/models/{escaped-id}`. Requires the root operator bearer and registry URL rules above. The CLI escapes the ID as one path segment and requires a matching `{"status":"removed","id":"..."}` receipt before success output. Use a three-minute timeout for configuration changes, and reconcile with `models registered` if confirmation fails.
 
 ```sh
-enmaas --server http://127.0.0.1:18088 --timeout 3m models unregister org/qwen:mini --json
+enmaas --server http://127.0.0.1:18088 --timeout 3m models unregister local/qwen3.8-27b-int4 --json
 ```
 
 ### enmaas policy

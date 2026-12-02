@@ -64,25 +64,43 @@ live and source evidence.
 
 ## Standalone registry qualification
 
-The three registry commands bring the operational total to 26. Their current
-RHEL result is separate from the six historical profiles above; those
-profiles were not retested with the new registry.
+The three registry commands bring the operational total to 26. The completed
+RHEL evaluation used the repaired candidate profile at Mini `fad55f5`. This
+result is separate from the six historical profiles above, which were not
+retested with the new registry. It establishes the tested evaluation scope;
+it does not establish production readiness or OpenShift qualification.
 
-| # | Command | Current RHEL registry | Offline coverage |
+| # | Command | Repaired RHEL evaluation candidate | Offline coverage |
 |---|---|---|---|
 | 24 | `models register` | **LV** — compiled CLI registration succeeded through the real registry, authenticated GPU backend probe and gateway activation. | OF |
 | 25 | `models registered` | **LV** — fresh compiled CLI returned the exact empty registry catalog before registration. | OF |
-| 26 | `models unregister` | **UQ** — live CLI removal and UI re-registration are pending. | OF |
+| 26 | `models unregister` | **LV** — compiled CLI removal succeeded in the CLI/UI lifecycle using a slash-containing model ID. | OF |
 
 These results were reported by the live qualification operator on 2026-12-02.
 The registry was reached through an SSH tunnel to its RHEL loopback listener
 on port 18088 using the separate root operator bearer. Independent registry
 checks returned 401 for anonymous and invalid authentication, 200 for the
-valid operator, and 403 for a foreign Origin. Direct GPU Chat and Responses
-usage and rejection of an invalid backend key with 401 also passed. Full
-gateway inference qualification is still in progress; direct GPU results do
-not establish the gateway's complete policy, metering or inference behavior.
-Browser authentication and UI re-registration have no completed result here.
+valid operator, and 403 for a foreign Origin.
+
+The completed evidence covers:
+
+- CLI registration and removal, UI re-addition, update and removal, and CLI
+  re-addition, all using a slash-containing model ID. Registrations persisted
+  across a registry restart.
+- All 20 gateway checks: ordinary-key Chat, streaming and Responses answers
+  with usage; authentication failures with 401; unknown-alias and header
+  denials; Messages denial for the OpenAI-only backend; and preservation of
+  both existing mock backends. Direct GPU Chat and Responses usage and
+  invalid-backend-key rejection with 401 also passed.
+- Immutable GPU ledger cost evidence agreeing with the actual quota API.
+- Rejection of an unserved upstream model without configuration changes.
+- Injected activation failure restoring the real configuration files, their
+  permissions and the previous price, with no pending transactions.
+
+The live served model was `qwen3.8-27b-int4`, registered under the public ID
+`local/qwen3.8-27b-int4`. The results apply to this repaired evaluation
+candidate and the tested lifecycle and failure paths. They do not extend to
+other deployment profiles, production qualification or OpenShift.
 
 The verified contract uses HTTP backend origins at allowlisted RFC1918 IPv4
 addresses and ports, preconfigured credential aliases matching
