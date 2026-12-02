@@ -291,7 +291,9 @@ Create, list, provision, deactivate, and reactivate partner users.
 
 ### enmaas users create
 
-Create one partner user from a stable UUID and tag set.
+Create one partner user from a stable UUID and tag set. Success requires
+HTTP 201 with the requested UUID and explicit `active: true`. If creation
+cannot be confirmed, reconcile the requested account before retrying.
 
 | Flag | Description |
 |---|---|
@@ -313,6 +315,9 @@ Generate synthetic test accounts. Optional keys are created under the
 MaaS operator identity, expire after 30 days and have their one-time values
 discarded. Deactivating the generated accounts leaves those keys in place.
 For recipient-owned keys use the [managed onboarding workflow](onboarding.md).
+The command stops on the first failure and reports the counts of confirmed
+accounts and keys in the error. An unconfirmed account is excluded from
+the count and does not proceed to key creation.
 
 | Flag | Description |
 |---|---|

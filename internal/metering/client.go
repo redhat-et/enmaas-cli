@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/rcook/enmaas-cli/internal/httpapi"
 )
 
@@ -354,7 +356,18 @@ func (client *Client) PolicyDecide(ctx context.Context, request PolicyDecisionRe
 	return decode[PolicyDecision](response)
 }
 
-func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartnerUserRequest) (PartnerUser, error) {
+func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartnerUserRequest, configuredBearers ...string) (PartnerUser, error) {
+	requestedID := strings.ToLower(strings.TrimSpace(request.UserID))
+	parsedID, idErr := uuid.Parse(requestedID)
+	validID := idErr == nil && parsedID.String() == requestedID
+	unconfirmed := func(cause error) (PartnerUser, error) {
+		account := "the requested account UUID"
+		if validID && !client.transport.CredentialsOverlapIdentifier(request.UserID, configuredBearers...) {
+			account += " " + requestedID
+		}
+		return PartnerUser{}, fmt.Errorf("partner account creation could not be confirmed: %w. The account may have been created. Reconcile %s before retrying.", cause, account)
+	}
+
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodPost, Path: "/api/v1/users", Body: request,
 		// Mutating partner-user requests never follow redirects, including
@@ -363,9 +376,36 @@ func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartn
 		DisableRedirects: true,
 	})
 	if err != nil {
-		return PartnerUser{}, err
+		var apiError httpapi.APIError
+		if errors.As(err, &apiError) {
+			if apiError.StatusCode < http.StatusInternalServerError {
+				return PartnerUser{}, err
+			}
+			return unconfirmed(err)
+		}
+		return unconfirmed(errors.New(mutationFailureDetail(err)))
 	}
-	return decode[PartnerUser](response)
+
+	// PriceTag returns a 201 record with a canonical UUID. New accounts
+	// default to active. Keep missing or null state distinct from false.
+	if response.StatusCode != http.StatusCreated {
+		return unconfirmed(fmt.Errorf("HTTP %d: expected HTTP 201 with the created account", response.StatusCode))
+	}
+	var wire struct {
+		PartnerUser
+		Active *bool `json:"active"`
+	}
+	if err := json.Unmarshal(response.Body, &wire); err != nil {
+		return unconfirmed(errors.New("invalid account response"))
+	}
+	if !validID || wire.UserID != requestedID {
+		return unconfirmed(errors.New("response did not identify the requested account"))
+	}
+	if wire.Active == nil || !*wire.Active {
+		return unconfirmed(errors.New("response did not confirm an active account"))
+	}
+	wire.PartnerUser.Active = *wire.Active
+	return wire.PartnerUser, nil
 }
 
 func (client *Client) LoginWithAPIKey(ctx context.Context, apiKey string) error {
