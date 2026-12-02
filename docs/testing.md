@@ -1,9 +1,7 @@
 # EnMaaS CLI Testing Guide
 
 Run the offline suites on Go **1.25.1** and the CI-pinned **1.26.11** for
-hardening qualification. At accepted hardening revision `e825938`, each
-toolchain recorded **621 default passes, 1 expected skip and 11 compiled
-passes**. These are leaf test counts.
+hardening qualification.
 
 ## Offline developer checks
 
