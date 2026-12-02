@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,38 @@ func TestQuotaPolicyUsesAPIKeySession(t *testing.T) {
 	}
 }
 
+func TestSetQuotaPolicyConfirmsRequestedEnforcement(t *testing.T) {
+	enforced := false
+	for _, tc := range []struct {
+		name, body string
+		success    bool
+	}{
+		{"explicit false", `{"default_monthly_usd":100,"enforced":false,"allowed_over_limit_models":[]}`, true},
+		{"unchanged enforcement", `{"default_monthly_usd":100,"enforced":true,"allowed_over_limit_models":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var update metering.QuotaPolicyUpdate
+				if err := json.NewDecoder(r.Body).Decode(&update); err != nil || update.Enforced == nil || *update.Enforced {
+					t.Error("expected explicit false enforcement update")
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			client := metering.New(httpapi.New(server.URL, "", time.Second))
+			result, err := client.SetQuotaPolicy(context.Background(), metering.QuotaPolicyUpdate{Enforced: &enforced})
+			if tc.success {
+				if err != nil || result.Enforced {
+					t.Fatalf("SetQuotaPolicy() = %#v, %v, want confirmed disabled enforcement", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "enmaas quota get") {
+				t.Fatalf("SetQuotaPolicy() error = %v, want reconciliation guidance", err)
+			}
+		})
+	}
+}
+
 func TestUserQuotaUsesSelfScopedEndpoint(t *testing.T) {
 	var quotaPath, sessionCookie string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -118,6 +151,8 @@ func TestUserQuotaUsesSelfScopedEndpoint(t *testing.T) {
 				"quota":{
 					"username":"user@example.com",
 					"enforced":true,
+					"exempt":false,
+					"base_usd":100,
 					"limit_usd":100,
 					"spent_usd":25,
 					"token_limit":1000,
@@ -144,8 +179,11 @@ func TestUserQuotaUsesSelfScopedEndpoint(t *testing.T) {
 		t.Fatalf("request path = %q, cookie = %q", quotaPath, sessionCookie)
 	}
 	if quota.Username != "user@example.com" || quota.LimitUSD != 100 || quota.SpentUSD != 25 ||
-		quota.TokenLimit != 1000 || quota.DenialsThisMonth != 1 {
+		quota.DenialsThisMonth != 1 {
 		t.Fatalf("quota = %#v", quota)
+	}
+	if quota.TokenLimit == nil || *quota.TokenLimit != 1000 {
+		t.Fatalf("token limit = %#v, want 1000", quota.TokenLimit)
 	}
 	if quota.MonthEnds.Format(time.RFC3339) != "2026-12-01T00:00:00Z" {
 		t.Fatalf("month ends = %s", quota.MonthEnds)

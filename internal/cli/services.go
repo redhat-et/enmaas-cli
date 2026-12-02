@@ -16,6 +16,12 @@ func meteringClient(command *cobra.Command) *metering.Client {
 	return metering.New(httpapi.NewWithCACertPool(options.Server, options.Token, options.Timeout, caCertPool(command)))
 }
 
+// healthClient builds a token-free metering client for the CLI's
+// unauthenticated endpoints — health, readiness, and the standalone
+// gateway's public model catalog: the transport carries no bearer, so a
+// configured token is never transmitted to endpoints that require no
+// credentials. Server, timeout, and private-CA trust follow the global
+// configuration.
 func healthClient(command *cobra.Command) *metering.Client {
 	options := RootOptionsFromCommand(command)
 	return metering.New(httpapi.NewWithCACertPool(options.Server, "", options.Timeout, caCertPool(command)))
@@ -86,6 +92,7 @@ func newUsageUserCommand() *cobra.Command {
 		Short:   "Read one user's month-to-date usage",
 		Long:    "Read one user's usage totals for the current month.",
 		Example: "  enmaas usage user user@example.com",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			report, err := meteringClient(command).UserUsage(command.Context(), args[0])
 			if err != nil {
@@ -201,14 +208,23 @@ func newPolicyCommand() *cobra.Command {
 }
 
 func newPolicyDecideCommand() *cobra.Command {
-	var subjectID, modelID, action, tenant string
+	var subjectID, modelID, action, policyTenant string
 
 	command := &cobra.Command{
-		Use:     "decide",
-		Short:   "Evaluate one model access decision",
-		Long:    "Evaluate whether a partner user may invoke or list a model.",
-		Example: "  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o",
+		Use:   "decide",
+		Short: "Evaluate one model access decision",
+		Long:  "Evaluate whether a partner user may invoke or list a model.",
+		Example: "  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o\n" +
+			"  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o --policy-tenant default",
 		RunE: func(command *cobra.Command, args []string) error {
+			// The policy context tenant was previously accepted through a
+			// local --tenant flag that shadowed the root flag. Reject an
+			// explicit --tenant here rather than silently accepting it as
+			// caller tenant identity, which has no effect on policy
+			// requests.
+			if command.Flags().Changed("tenant") {
+				return fmt.Errorf("--tenant is not accepted by policy decide: use --policy-tenant for the policy context tenant")
+			}
 			if subjectID == "" {
 				return fmt.Errorf("--subject-id is required")
 			}
@@ -222,7 +238,7 @@ func newPolicyDecideCommand() *cobra.Command {
 				Subject:  metering.PolicySubject{Type: "partner_user", ID: subjectID},
 				Resource: metering.PolicyResource{Type: "model", ID: modelID},
 				Action:   metering.PolicyAction{Name: action},
-				Context:  metering.PolicyContext{Tenant: tenant},
+				Context:  metering.PolicyContext{Tenant: policyTenant},
 			})
 			if err != nil {
 				return err
@@ -246,6 +262,6 @@ func newPolicyDecideCommand() *cobra.Command {
 	command.Flags().StringVar(&subjectID, "subject-id", "", "policy subject UUID")
 	command.Flags().StringVar(&modelID, "model", "", "model ID")
 	command.Flags().StringVar(&action, "action", "invoke", "policy action: invoke or list")
-	command.Flags().StringVar(&tenant, "tenant", "default", "tenant UUID or default")
+	command.Flags().StringVar(&policyTenant, "policy-tenant", "default", "tenant in the policy decision context")
 	return command
 }

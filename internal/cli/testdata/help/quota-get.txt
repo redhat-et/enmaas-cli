@@ -1,4 +1,4 @@
-Read the global monthly dollar and token quota policy.
+Read the global monthly dollar and token quota policy. This command takes no arguments.
 
 Usage:
   enmaas quota get [flags]

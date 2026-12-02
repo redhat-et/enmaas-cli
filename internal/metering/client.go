@@ -2,13 +2,17 @@ package metering
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rcook/enmaas-cli/internal/httpapi"
@@ -129,9 +133,10 @@ type CreatePartnerUserRequest struct {
 }
 
 type PartnerUser struct {
-	UserID string         `json:"user_id"`
-	Active bool           `json:"active"`
-	Tags   map[string]any `json:"tags"`
+	UserID      string         `json:"user_id"`
+	Active      bool           `json:"active"`
+	Tags        map[string]any `json:"tags"`
+	KeysRevoked *int64         `json:"keys_revoked,omitempty"`
 }
 
 type LoginProvision struct {
@@ -153,9 +158,12 @@ type PartnerUserPage struct {
 	NextPage *string       `json:"next_page"`
 }
 
+// QuotaPolicy is the global quota policy. DefaultMonthlyTokens is a pointer
+// because older service versions do not return a token quota: an absent
+// field must not be misrepresented as an explicit zero.
 type QuotaPolicy struct {
 	DefaultMonthlyUSD      float64  `json:"default_monthly_usd"`
-	DefaultMonthlyTokens   int64    `json:"default_monthly_tokens"`
+	DefaultMonthlyTokens   *int64   `json:"default_monthly_tokens,omitempty"`
 	Enforced               bool     `json:"enforced"`
 	AllowedOverLimitModels []string `json:"allowed_over_limit_models"`
 }
@@ -166,6 +174,10 @@ type QuotaPolicyUpdate struct {
 	Enforced             *bool    `json:"enforced,omitempty"`
 }
 
+// UserQuota is the caller's effective quota. Token-quota fields are
+// pointers because the service omits them (its own contract uses omitempty)
+// when no token budget applies; an absent value must not be misrepresented
+// as an explicit zero.
 type UserQuota struct {
 	Username         string    `json:"username"`
 	Enforced         bool      `json:"enforced"`
@@ -176,11 +188,11 @@ type UserQuota struct {
 	BudgetSource     string    `json:"budget_source,omitempty"`
 	LimitUSD         float64   `json:"limit_usd"`
 	SpentUSD         float64   `json:"spent_usd"`
-	BaseTokens       int64     `json:"base_tokens,omitempty"`
-	RoleTokenBudget  int64     `json:"role_token_budget,omitempty"`
-	TokenCredit      int64     `json:"token_credit,omitempty"`
-	TokenSource      string    `json:"token_source,omitempty"`
-	TokenLimit       int64     `json:"token_limit,omitempty"`
+	BaseTokens       *int64    `json:"base_tokens,omitempty"`
+	RoleTokenBudget  *int64    `json:"role_token_budget,omitempty"`
+	TokenCredit      *int64    `json:"token_credit,omitempty"`
+	TokenSource      *string   `json:"token_source,omitempty"`
+	TokenLimit       *int64    `json:"token_limit,omitempty"`
 	OverLimitModels  []string  `json:"over_limit_models,omitempty"`
 	Month            string    `json:"month"`
 	MonthEnds        time.Time `json:"month_ends"`
@@ -188,7 +200,7 @@ type UserQuota struct {
 }
 
 type userUsageSummary struct {
-	Quota UserQuota `json:"quota"`
+	Quota json.RawMessage `json:"quota"`
 }
 
 type Client struct {
@@ -287,6 +299,10 @@ func (client *Client) PolicyDecide(ctx context.Context, request PolicyDecisionRe
 func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartnerUserRequest) (PartnerUser, error) {
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodPost, Path: "/api/v1/users", Body: request,
+		// Mutating partner-user requests never follow redirects, including
+		// same-origin ones: a followed redirect could silently mutate
+		// another resource while the CLI reports success.
+		DisableRedirects: true,
 	})
 	if err != nil {
 		return PartnerUser{}, err
@@ -391,19 +407,111 @@ func sessionCookieUsable(cookie *http.Cookie) bool {
 	return true
 }
 
+// mutationFailureDetail classifies a failed mutation request into a closed
+// set of safe categories. It mirrors the shared transport's classification
+// for connection-level failures (reachable through the transport error's
+// Unwrap chain) and deliberately does not interpolate arbitrary error text:
+// the transport wraps response-body read failures verbatim, and those can
+// carry server-controlled content. No status is invented when the transport
+// does not provide one.
+func mutationFailureDetail(err error) string {
+	var apiError httpapi.APIError
+	if errors.As(err, &apiError) {
+		return fmt.Sprintf("%s %s: %d", apiError.Method, apiError.Path, apiError.StatusCode)
+	}
+	if errors.Is(err, context.Canceled) {
+		return "request canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "request timed out"
+	}
+	var netError net.Error
+	if errors.As(err, &netError) && netError.Timeout() {
+		return "request timed out"
+	}
+	var verification *tls.CertificateVerificationError
+	if errors.As(err, &verification) {
+		return "tls certificate verification failed"
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return "connection refused"
+	}
+	var opError *net.OpError
+	if errors.As(err, &opError) {
+		return "connection failed"
+	}
+	return "request failed"
+}
+
+// ProvisionLogin provisions or updates a standalone management login. The
+// verified PriceTag contract answers with the updated record — read back
+// inside the same transaction on the source build e4ba826d, and after the
+// commit on the published revisions b1c5ce0e and ce9c6c51 — always
+// carrying the user identifier, a non-blank role and an explicit active
+// flag, so the response confirms explicitly requested role and active
+// values. An empty, null, blank or incomplete 2xx body — or one that does
+// not confirm the requested values — leaves the mutation unconfirmed and
+// is reported for reconciliation rather than as success.
 func (client *Client) ProvisionLogin(ctx context.Context, request LoginProvision) (ManagedPartnerUser, error) {
+	recovery := fmt.Sprintf("reconcile the exact requested subject %q before retrying", request.Subject)
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodPut, Path: "/api/v1/management/users", Body: request,
+		// Mutating management requests never follow redirects, including
+		// same-origin ones: a followed redirect could act on another
+		// resource while the CLI reports success.
+		DisableRedirects: true,
 	})
 	if err != nil {
-		return ManagedPartnerUser{}, err
+		// The request failed after being sent, so the outcome is unknown.
+		// The failure is reduced to a controlled classification: the HTTP
+		// method, path and status of an API error are preserved when
+		// available, and transport failures keep their safely established
+		// categories. Underlying error text is never interpolated — the
+		// transport wraps response-body read failures verbatim, and those
+		// can carry server-controlled content — and API error bodies and
+		// redirect destinations are omitted.
+		return ManagedPartnerUser{}, fmt.Errorf("provisioning outcome could not be confirmed: %s: the mutation may or may not have been applied; %s",
+			mutationFailureDetail(err), recovery)
 	}
-	return decode[ManagedPartnerUser](response)
+	// Decode through a wire type that distinguishes an absent or null
+	// active field from an explicit false value; the shared decoder would
+	// silently accept an empty body as a zero value.
+	var wire struct {
+		UserID *string        `json:"user_id"`
+		Role   *string        `json:"role"`
+		Active *bool          `json:"active"`
+		Tags   map[string]any `json:"tags"`
+	}
+	if err := json.Unmarshal(response.Body, &wire); err != nil {
+		return ManagedPartnerUser{}, fmt.Errorf("provisioning outcome could not be confirmed: the response could not be decoded; the mutation may or may not have been applied; %s", recovery)
+	}
+	if wire.UserID == nil || strings.TrimSpace(*wire.UserID) == "" {
+		return ManagedPartnerUser{}, fmt.Errorf("provisioning could not be confirmed: the response did not include the user identifier; the mutation may or may not have been applied; %s", recovery)
+	}
+	if wire.Role == nil || strings.TrimSpace(*wire.Role) == "" {
+		return ManagedPartnerUser{}, fmt.Errorf("provisioning could not be confirmed: the response did not include a usable role; the mutation may or may not have been applied; %s", recovery)
+	}
+	if wire.Active == nil {
+		return ManagedPartnerUser{}, fmt.Errorf("provisioning could not be confirmed: the response did not include an explicit active state; the mutation may or may not have been applied; %s", recovery)
+	}
+	user := ManagedPartnerUser{UserID: *wire.UserID, Role: *wire.Role, Active: *wire.Active, Tags: wire.Tags}
+	if request.Role != "" && user.Role != request.Role {
+		// The returned role value is server-controlled and is not echoed.
+		return ManagedPartnerUser{}, fmt.Errorf("provisioning could not be confirmed: the response did not confirm the requested role %q; the mutation may or may not have been applied; %s", request.Role, recovery)
+	}
+	if request.Active != nil && user.Active != *request.Active {
+		return ManagedPartnerUser{}, fmt.Errorf("provisioning could not be confirmed: the response reports active=%v instead of the requested %v; %s", user.Active, *request.Active, recovery)
+	}
+	return user, nil
 }
 
 func (client *Client) DeactivatePartnerUser(ctx context.Context, userID string) (PartnerUser, error) {
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodDelete, Path: "/api/v1/users/" + url.PathEscape(userID),
+		// Mutating partner-user requests never follow redirects, including
+		// same-origin ones: a followed redirect could silently mutate
+		// another resource while the CLI reports success.
+		DisableRedirects: true,
 	})
 	if err != nil {
 		return PartnerUser{}, err
@@ -414,6 +522,10 @@ func (client *Client) DeactivatePartnerUser(ctx context.Context, userID string) 
 func (client *Client) ReactivatePartnerUser(ctx context.Context, userID string) (PartnerUser, error) {
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodPost, Path: "/api/v1/users/" + url.PathEscape(userID) + "/reactivate",
+		// Mutating partner-user requests never follow redirects, including
+		// same-origin ones: a followed redirect could silently mutate
+		// another resource while the CLI reports success.
+		DisableRedirects: true,
 	})
 	if err != nil {
 		return PartnerUser{}, err
@@ -453,7 +565,11 @@ func (client *Client) GetQuotaPolicy(ctx context.Context) (QuotaPolicy, error) {
 	if err != nil {
 		return QuotaPolicy{}, err
 	}
-	return decode[QuotaPolicy](response)
+	policy, err := decodeQuotaPolicy(response.Body, QuotaPolicyUpdate{})
+	if err != nil {
+		return QuotaPolicy{}, fmt.Errorf("invalid quota policy response: %w", err)
+	}
+	return policy, nil
 }
 
 func (client *Client) SetQuotaPolicy(ctx context.Context, update QuotaPolicyUpdate) (QuotaPolicy, error) {
@@ -468,10 +584,83 @@ func (client *Client) SetQuotaPolicy(ctx context.Context, update QuotaPolicyUpda
 		request.Headers = map[string]string{"Origin": client.origin}
 	}
 	response, err := client.transport.Do(ctx, request)
-	if err != nil {
-		return QuotaPolicy{}, err
+	var policy QuotaPolicy
+	if err == nil {
+		policy, err = decodeQuotaPolicy(response.Body, update)
+		if err != nil {
+			err = fmt.Errorf("PUT %s: HTTP %d: %w", request.Path, response.StatusCode, err)
+		}
 	}
-	return decode[QuotaPolicy](response)
+	if err != nil {
+		// The reference handler can commit before failing to read the updated
+		// policy. Even an HTTP error can leave the write outcome uncertain.
+		return QuotaPolicy{}, fmt.Errorf("could not confirm quota policy update. Run enmaas quota get against the same server before retrying: %w", err)
+	}
+	return policy, nil
+}
+
+// decodeQuotaPolicy validates the shared read and write response. When update
+// has fields set, it also confirms that the response reflects those changes.
+func decodeQuotaPolicy(body []byte, update QuotaPolicyUpdate) (QuotaPolicy, error) {
+	var wire struct {
+		DefaultMonthlyUSD      json.RawMessage `json:"default_monthly_usd"`
+		DefaultMonthlyTokens   *int64          `json:"default_monthly_tokens"`
+		Enforced               *bool           `json:"enforced"`
+		AllowedOverLimitModels json.RawMessage `json:"allowed_over_limit_models"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return QuotaPolicy{}, errors.New("expected a JSON policy object with correctly typed fields")
+	}
+	usd, err := strconv.ParseFloat(string(wire.DefaultMonthlyUSD), 64)
+	if err != nil {
+		return QuotaPolicy{}, errors.New("policy response must contain numeric default_monthly_usd")
+	}
+	if wire.Enforced == nil {
+		return QuotaPolicy{}, errors.New("policy response must contain boolean enforced")
+	}
+	var models []*string
+	if err := json.Unmarshal(wire.AllowedOverLimitModels, &models); err != nil {
+		return QuotaPolicy{}, errors.New("policy response must contain allowed_over_limit_models as an array of strings or null")
+	}
+	var allowed []string
+	if models != nil {
+		allowed = make([]string, len(models))
+		for i, model := range models {
+			if model == nil {
+				return QuotaPolicy{}, errors.New("allowed_over_limit_models must contain only strings")
+			}
+			allowed[i] = *model
+		}
+	}
+	if update.DefaultMonthlyUSD != nil && !confirmsQuotaUSD(*update.DefaultMonthlyUSD, wire.DefaultMonthlyUSD) {
+		return QuotaPolicy{}, errors.New("policy response did not confirm the requested default_monthly_usd")
+	}
+	if update.DefaultMonthlyTokens != nil &&
+		(wire.DefaultMonthlyTokens == nil || *wire.DefaultMonthlyTokens != *update.DefaultMonthlyTokens) {
+		return QuotaPolicy{}, errors.New("policy response did not confirm the requested default_monthly_tokens")
+	}
+	if update.Enforced != nil && *wire.Enforced != *update.Enforced {
+		return QuotaPolicy{}, errors.New("policy response did not confirm the requested enforced value")
+	}
+	return QuotaPolicy{
+		DefaultMonthlyUSD:      usd,
+		DefaultMonthlyTokens:   wire.DefaultMonthlyTokens,
+		Enforced:               *wire.Enforced,
+		AllowedOverLimitModels: allowed,
+	}, nil
+}
+
+func confirmsQuotaUSD(requested float64, returned json.RawMessage) bool {
+	// lib/pq sends the shortest round-trippable decimal for a float64.
+	// PostgreSQL NUMERIC(12,2) rounds that decimal to cents, with ties
+	// away from zero. Compare exact decimals before converting for output.
+	request, ok := new(big.Rat).SetString(strconv.FormatFloat(requested, 'f', -1, 64))
+	if !ok {
+		return false
+	}
+	expected, _ := new(big.Rat).SetString(request.FloatString(2))
+	actual, ok := new(big.Rat).SetString(string(returned))
+	return ok && actual.Cmp(expected) == 0
 }
 
 func (client *Client) UserQuota(ctx context.Context) (UserQuota, error) {
@@ -485,12 +674,31 @@ func (client *Client) UserQuota(ctx context.Context) (UserQuota, error) {
 	if err != nil {
 		return UserQuota{}, err
 	}
-	summary, err := decode[userUsageSummary](response)
-	if err != nil {
-		return UserQuota{}, err
+	var summary userUsageSummary
+	if err := json.Unmarshal(response.Body, &summary); err != nil {
+		return UserQuota{}, errors.New("quota summary response must be a JSON object")
 	}
-	if summary.Quota.Username == "" {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(summary.Quota, &fields); err != nil || fields == nil {
+		return UserQuota{}, errors.New("quota summary response must contain a quota object")
+	}
+	// Check presence separately because Go's JSON decoder accepts missing and
+	// null scalars as zero values. Optional fields still use UserQuota's tags.
+	for _, field := range []string{
+		"username", "enforced", "exempt", "base_usd", "limit_usd", "spent_usd",
+		"month", "month_ends", "denials_this_month",
+	} {
+		value, ok := fields[field]
+		if !ok || string(value) == "null" {
+			return UserQuota{}, fmt.Errorf("quota response must contain a non-null %s field", field)
+		}
+	}
+	var quota UserQuota
+	if err := json.Unmarshal(summary.Quota, &quota); err != nil {
+		return UserQuota{}, errors.New("quota response contains invalid field types or timestamps")
+	}
+	if quota.Username == "" {
 		return UserQuota{}, fmt.Errorf("quota response did not identify the caller")
 	}
-	return summary.Quota, nil
+	return quota, nil
 }

@@ -1,4 +1,4 @@
-Read the authenticated caller's monthly dollar and token quota. The server determines the caller from the API key and ignores any other user selection.
+Read the authenticated caller's monthly dollar and token quota. The caller is determined by the API key used to log in; this command takes no arguments.
 
 Usage:
   enmaas quota me [flags]

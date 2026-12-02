@@ -2,13 +2,15 @@ package cli
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/rcook/enmaas-cli/internal/httpapi"
 	"github.com/rcook/enmaas-cli/internal/metering"
-	"github.com/spf13/cobra"
 )
 
 func newQuotaCommand() *cobra.Command {
@@ -25,8 +27,9 @@ func newQuotaMeCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "me",
 		Short:   "Read your monthly quota",
-		Long:    "Read the authenticated caller's monthly dollar and token quota. The server determines the caller from the API key and ignores any other user selection.",
+		Long:    "Read the authenticated caller's monthly dollar and token quota. The caller is determined by the API key used to log in; this command takes no arguments.",
 		Example: "  enmaas quota me --token $ENMAAS_TOKEN",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			client, err := quotaClient(command)
 			if err != nil {
@@ -45,8 +48,9 @@ func newQuotaGetCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "get",
 		Short:   "Read the global monthly quota policy",
-		Long:    "Read the global monthly dollar and token quota policy.",
+		Long:    "Read the global monthly dollar and token quota policy. This command takes no arguments.",
 		Example: "  enmaas quota get --json",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			client, err := quotaClient(command)
 			if err != nil {
@@ -68,11 +72,18 @@ func newQuotaSetCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:     "set",
 		Short:   "Update the global monthly quota policy",
-		Long:    "Update the global monthly dollar and optional token quota policy.",
+		Long:    "Update the global monthly dollar and optional token quota policy. This changes the default for every user, not an individual user's budget; the command takes no arguments.",
 		Example: "  enmaas quota set --monthly-usd 100",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			if math.IsNaN(monthlyUSD) || math.IsInf(monthlyUSD, 0) {
+				return fmt.Errorf("--monthly-usd must be a finite number")
+			}
 			if monthlyUSD <= 0 {
 				return fmt.Errorf("--monthly-usd must be greater than zero")
+			}
+			if command.Flags().Changed("monthly-tokens") && monthlyTokens < 0 {
+				return fmt.Errorf("--monthly-tokens must be greater than or equal to zero")
 			}
 			client, err := quotaClient(command)
 			if err != nil {
@@ -80,9 +91,6 @@ func newQuotaSetCommand() *cobra.Command {
 			}
 			update := metering.QuotaPolicyUpdate{DefaultMonthlyUSD: &monthlyUSD}
 			if command.Flags().Changed("monthly-tokens") {
-				if monthlyTokens < 0 {
-					return fmt.Errorf("--monthly-tokens must be greater than or equal to zero")
-				}
 				update.DefaultMonthlyTokens = &monthlyTokens
 			}
 			policy, err := client.SetQuotaPolicy(command.Context(), update)
@@ -127,13 +135,17 @@ func renderUserQuota(command *cobra.Command, quota metering.UserQuota) error {
 	if remaining < 0 {
 		remaining = 0
 	}
+	tokenLimit := "unavailable"
+	if quota.TokenLimit != nil {
+		tokenLimit = strconv.FormatInt(*quota.TokenLimit, 10)
+	}
 	writeLines(command,
 		fmt.Sprintf("Username: %s", quota.Username),
 		fmt.Sprintf("Month: %s", quota.Month),
 		fmt.Sprintf("Monthly USD quota: $%.2f", quota.LimitUSD),
 		fmt.Sprintf("Monthly USD spent: $%.2f", quota.SpentUSD),
 		fmt.Sprintf("Monthly USD remaining: $%.2f", remaining),
-		fmt.Sprintf("Monthly token limit: %d", quota.TokenLimit),
+		fmt.Sprintf("Monthly token limit: %s", tokenLimit),
 		fmt.Sprintf("Enforced: %s", strconv.FormatBool(quota.Enforced)),
 		fmt.Sprintf("Resets: %s", quota.MonthEnds.Format(time.RFC3339)),
 		fmt.Sprintf("Denials this month: %d", quota.DenialsThisMonth),
@@ -145,9 +157,13 @@ func renderQuotaPolicy(command *cobra.Command, policy metering.QuotaPolicy) erro
 	if RootOptionsFromCommand(command).JSON {
 		return writeJSON(command, policy)
 	}
+	tokenQuota := "unavailable"
+	if policy.DefaultMonthlyTokens != nil {
+		tokenQuota = strconv.FormatInt(*policy.DefaultMonthlyTokens, 10)
+	}
 	writeLines(command,
 		fmt.Sprintf("Monthly USD quota: %.2f", policy.DefaultMonthlyUSD),
-		fmt.Sprintf("Monthly token quota: %d", policy.DefaultMonthlyTokens),
+		fmt.Sprintf("Monthly token quota: %s", tokenQuota),
 		fmt.Sprintf("Enforced: %s", strconv.FormatBool(policy.Enforced)),
 	)
 	return nil

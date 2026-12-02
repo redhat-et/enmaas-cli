@@ -1,4 +1,4 @@
-Update the global monthly dollar and optional token quota policy.
+Update the global monthly dollar and optional token quota policy. This changes the default for every user, not an individual user's budget; the command takes no arguments.
 
 Usage:
   enmaas quota set [flags]

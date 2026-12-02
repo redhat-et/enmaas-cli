@@ -66,7 +66,8 @@ session requests use the server's scheme and host as Origin and send
 suppresses both automatic headers.
 
 Redirects, where allowed, stay within the original scheme, host and port.
-Exact-key get, creation, validation and revocation and quota sessions reject redirects.
+Exact-key get, creation, validation and revocation, quota sessions and the
+partner and management user changes reject redirects.
 
 ## Command reference
 
@@ -241,10 +242,10 @@ Evaluate whether a partner user may invoke or list a model.
 
 | Flag | Description |
 |---|---|
-| `--subject-id` | Policy subject UUID. |
+| `--subject-id` | Internal policy subject UUID from the policy administration API. A partner user UUID is a separate identifier. |
 | `--model` | Model ID. Required for `invoke`. |
 | `--action` | `invoke` or `list`. Defaults to `invoke`. |
-| `--tenant` | Tenant UUID or `default`. |
+| `--policy-tenant` | Tenant in the policy decision context. Defaults to `default`. This is the policy request's context tenant, not the caller's MaaS tenant: the root `--tenant` flag and `ENMAAS_TENANT` do not affect policy requests. Supplying `--tenant` to this command is rejected with a migration error. |
 
 ```sh
 enmaas policy decide \
@@ -276,16 +277,18 @@ enmaas users create \
 
 ### enmaas users bulk-create
 
-Create multiple partner users and optionally one API key per user.
+Generate synthetic test accounts. Optional keys are created under the
+MaaS operator identity, expire after 30 days and have their one-time values
+discarded. Deactivating the generated accounts leaves those keys in place.
 
 | Flag | Description |
 |---|---|
 | `--count` | Number of users to create. |
 | `--email-prefix` | Generated email prefix. |
 | `--key-name-prefix` | Generated key-name prefix. |
-| `--create-keys` | Create one API key per user. |
+| `--create-keys` | Create one API key per user, owned by the MaaS operator identity. |
 | `--maas-server` | MaaS API server used for key creation. |
-| `--maas-username` | Trusted key-service caller username. |
+| `--maas-username` | Trusted key-service caller username; owns the generated keys. |
 | `--maas-groups` | Trusted key-service caller groups. |
 
 ```sh
@@ -299,7 +302,15 @@ enmaas users bulk-create \
 
 ### enmaas users provision
 
-Provision or update a standalone management login and its role.
+Provision or update a standalone management login. Use the separate
+[management credential](#authentication-and-servers). Some source builds
+enable the route only in standalone-management mode. The verified published
+revision registers it unconditionally and still requires configured access.
+
+The response must contain a user ID, a non-blank role and an explicit active
+state. The CLI checks any requested role or active value. If confirmation
+fails, reconcile the requested subject before retrying. The error preserves
+the HTTP status when available and omits backend response content.
 
 | Flag | Description |
 |---|---|
@@ -322,8 +333,8 @@ List partner users with pagination and optional inactive-user inclusion.
 
 | Flag | Description |
 |---|---|
-| `--limit` | Page size. Defaults to `50`. |
-| `--offset` | Page offset. |
+| `--limit` | Page size, `1` or greater. Defaults to `50`. Non-positive values are rejected before any request. Larger values are forwarded as requested: the service enforces a revision-specific maximum page size and rejects oversized limits with an error (`100` on the published single-server revision, `500` on the source-build and main lines). |
+| `--offset` | Page offset, zero or greater. Negative values are rejected before any request. |
 | `--include-inactive` | Include inactive users. |
 
 ```sh
@@ -332,7 +343,7 @@ enmaas users list --limit 50 --offset 100 --include-inactive
 
 ### enmaas users deactivate ID
 
-Deactivate one partner user by UUID.
+Deactivate one partner user by UUID. When the service reports it, the number of revoked keys is included in the output.
 
 ```sh
 enmaas users deactivate 00000000-0000-0000-0000-000000000000
@@ -352,15 +363,20 @@ Read your effective quota and manage the global monthly user quota policy.
 
 ### enmaas quota me
 
-Read the authenticated caller's effective monthly quota. The server identifies the caller from the API key; the CLI provides no way to select another user.
+Read the authenticated caller's effective monthly quota. The API key
+identifies the caller. The command fails if required fields are missing or
+malformed and preserves explicit zero and false values. Optional token-quota
+fields remain absent when the service omits them.
 
 ```sh
-enmaas quota me --token $ENMAAS_TOKEN
+ENMAAS_TOKEN="$RECIPIENT_API_KEY" enmaas quota me --json
 ```
 
 ### enmaas quota get
 
-Read the global monthly dollar and token quota policy.
+Read the global monthly dollar and optional token quota policy through an
+authorized administrator session. Required response fields must be present
+and correctly typed. Explicit zero and false are preserved.
 
 ```sh
 enmaas quota get --json
@@ -368,12 +384,20 @@ enmaas quota get --json
 
 ### enmaas quota set
 
-Update the global monthly quota policy.
+Update the default policy for all users through an authorized administrator
+session. The command confirms the requested
+values from the server's response. For USD, it compares the amount at the
+reference backend's cent precision, with half-cent ties rounded away from
+zero. An explicitly requested token limit must match exactly.
+
+If the command cannot confirm the update, run `enmaas quota get` against
+the same server before retrying. The backend can commit a change before
+returning a readback error.
 
 | Flag | Description |
 |---|---|
 | `--monthly-usd` | Default monthly dollar quota. Required. |
-| `--monthly-tokens` | Optional default monthly token quota. |
+| `--monthly-tokens` | Optional default monthly token quota. The command fails when the backend cannot confirm this field. |
 
 ```sh
 enmaas quota set --monthly-usd 100

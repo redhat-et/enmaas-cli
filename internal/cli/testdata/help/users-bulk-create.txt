@@ -1,4 +1,4 @@
-Create multiple partner users and optionally create one API key per user.
+Create multiple partner users and optionally create one API key per user. Keys are created under the MaaS operator identity given by --maas-username: they are not associated with the created users, are not revoked when those users are deactivated, expire after 30 days, and their one-time secret values are discarded. This command is intended for synthetic test-data generation, not credential delivery.
 
 Usage:
   enmaas users bulk-create [flags]

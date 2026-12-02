@@ -5,13 +5,14 @@ Usage:
 
 Examples:
   enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o
+  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o --policy-tenant default
 
 Flags:
-      --action string       policy action: invoke or list (default "invoke")
-  -h, --help                help for decide
-      --model string        model ID
-      --subject-id string   policy subject UUID
-      --tenant string       tenant UUID or default (default "default")
+      --action string          policy action: invoke or list (default "invoke")
+  -h, --help                   help for decide
+      --model string           model ID
+      --policy-tenant string   tenant in the policy decision context (default "default")
+      --subject-id string      policy subject UUID
 
 Global Flags:
       --ca-file string     PEM file of certificate authorities that supplement system trust
@@ -20,6 +21,7 @@ Global Flags:
       --json               output stable JSON
       --origin string      public management origin sent as the Origin header on session-authenticated requests
       --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
       --timeout duration   API request timeout (default 30s)
       --token string       EnMaaS API bearer token
       --username string    trusted caller identity sent as X-MaaS-Username
