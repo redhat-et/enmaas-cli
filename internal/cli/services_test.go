@@ -3,10 +3,12 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rcook/enmaas-cli/internal/cli"
@@ -454,5 +456,91 @@ func TestModelsAndPolicyCommands(t *testing.T) {
 		if !strings.Contains(stdout.String(), "gpt-4o") && !strings.Contains(stdout.String(), "allow") {
 			t.Errorf("%v output = %q", args, stdout.String())
 		}
+	}
+}
+
+type catalogOutput struct {
+	failAt, attempts int
+	failure          error
+}
+
+func (w *catalogOutput) Write(data []byte) (int, error) {
+	w.attempts++
+	if w.attempts == w.failAt {
+		return len(data) - 1, w.failure
+	}
+	return len(data), nil
+}
+
+func TestModelsPublicStopsOnOutputFailure(t *testing.T) {
+	writeError := errors.New("synthetic destination failure")
+	for _, tc := range []struct {
+		name    string
+		json    bool
+		failAt  int
+		failure error
+	}{
+		{"header error", false, 1, writeError},
+		{"header short write", false, 1, nil},
+		{"row error", false, 2, writeError},
+		{"row short write", false, 2, nil},
+		{"JSON error", true, 1, writeError},
+		{"JSON short write", true, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, _ = io.WriteString(w, "{\"object\":\"list\",\"data\":[{\"id\":\"alpha\"},{\"id\":\"beta\"}]}")
+			}))
+			defer server.Close()
+			output := &catalogOutput{failAt: tc.failAt, failure: tc.failure}
+			cmd := cli.NewRootCommand(output, io.Discard)
+			args := []string{"--server", server.URL, "models", "public"}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			cmd.SetArgs(args)
+			want := tc.failure
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if err := cmd.Execute(); !errors.Is(err, want) || output.attempts != tc.failAt || requests.Load() != 1 {
+				t.Fatalf("got %d requests, %d write attempts and error %v, want one request, %d attempts and %v",
+					requests.Load(), output.attempts, err, tc.failAt, want)
+			}
+		})
+	}
+}
+
+func TestModelsPublicEscapesUnsafeTextCellsOnly(t *testing.T) {
+	const catalog = "{\"object\":\"list\",\"data\":[{\"id\":\"safe-α\",\"created\":0,\"owned_by\":\"regular owner\"}," +
+		"{\"id\":\"unsafe\\u001b[2J\",\"created\":0,\"owned_by\":\"row\\n\\t\\u202e\"}]}"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, catalog)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name string
+		json bool
+		want string
+	}{
+		{"text", false, "ID  OWNER\nsafe-α  regular owner\n\"unsafe\\x1b[2J\"  \"row\\n\\t\\u202e\"\n"},
+		{"JSON", true, "{\n  \"object\": \"list\",\n  \"data\": [\n    {\n      \"id\": \"safe-α\",\n" +
+			"      \"created\": 0,\n      \"owned_by\": \"regular owner\"\n    },\n    {\n" +
+			"      \"id\": \"unsafe\\u001b[2J\",\n      \"created\": 0,\n      \"owned_by\": \"row\\n\\t\u202e\"\n    }\n  ]\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			cmd := cli.NewRootCommand(&stdout, io.Discard)
+			args := []string{"--server", server.URL, "models", "public"}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil || stdout.String() != tc.want {
+				t.Fatalf("got %q, %v, want %q", stdout.String(), err, tc.want)
+			}
+		})
 	}
 }

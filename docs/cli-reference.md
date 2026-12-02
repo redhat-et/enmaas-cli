@@ -257,6 +257,9 @@ enmaas models list --json
 
 List the public model catalog served by a standalone EnMaaS gateway (`GET /v1/models`). Point `--server` at the gateway origin. The CLI sends no credential. The response lists the deployment's configured models. Recipient entitlement requires its own policy and inference checks.
 
+The text table escapes non-graphic characters in model IDs and owners.
+JSON retains the values returned by the service.
+
 ```sh
 enmaas --server https://gateway.example.com:8443 models public --json
 ```

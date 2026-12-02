@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -217,13 +218,26 @@ func newModelsPublicCommand() *cobra.Command {
 			if RootOptionsFromCommand(command).JSON {
 				return writeJSON(command, catalog)
 			}
-			writeLines(command, "ID  OWNER")
+			if err := writeLines(command, "ID  OWNER"); err != nil {
+				return err
+			}
 			for _, model := range catalog.Data {
-				writeLines(command, fmt.Sprintf("%s  %s", model.ID, model.OwnedBy))
+				if err := writeLines(command, publicCatalogCell(model.ID)+"  "+publicCatalogCell(model.OwnedBy)); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
 	}
+}
+
+func publicCatalogCell(value string) string {
+	for _, character := range value {
+		if !unicode.IsGraphic(character) {
+			return strconv.QuoteToGraphic(value)
+		}
+	}
+	return value
 }
 
 func newPolicyCommand() *cobra.Command {
