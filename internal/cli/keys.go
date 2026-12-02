@@ -6,9 +6,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/rcook/enmaas-cli/internal/apikeys"
 	"github.com/rcook/enmaas-cli/internal/httpapi"
-	"github.com/spf13/cobra"
 )
 
 func apiKeyClient(command *cobra.Command) *apikeys.Client {
@@ -69,16 +70,27 @@ func newKeysCreateCommand() *cobra.Command {
 				return err
 			}
 			if options.JSON {
-				return writeJSON(command, response)
+				err = writeJSON(command, response)
+			} else {
+				err = writeLines(command,
+					"API key created",
+					fmt.Sprintf("  ID: %s", response.ID),
+					fmt.Sprintf("  Name: %s", response.Name),
+					fmt.Sprintf("  Key: %s", response.Key),
+					fmt.Sprintf("  Prefix: %s", response.KeyPrefix),
+					fmt.Sprintf("  Created: %s", response.CreatedAt),
+				)
 			}
-			writeLines(command,
-				"API key created",
-				fmt.Sprintf("  ID: %s", response.ID),
-				fmt.Sprintf("  Name: %s", response.Name),
-				fmt.Sprintf("  Key: %s", response.Key),
-				fmt.Sprintf("  Prefix: %s", response.KeyPrefix),
-				fmt.Sprintf("  Created: %s", response.CreatedAt),
-			)
+			if err != nil {
+				// The destination error and returned identifier can contain key material.
+				target := "the caller's recent keys, including ephemeral keys,"
+				key := strings.TrimSpace(response.Key)
+				quotedID := strconv.Quote(response.ID)
+				if !strings.Contains(response.ID, key) && !strings.Contains(quotedID, key) {
+					target = "key ID " + quotedID
+				}
+				return fmt.Errorf("API key creation was confirmed, but credential delivery failed. Reconcile %s before retrying.", target)
+			}
 			return nil
 		},
 	}

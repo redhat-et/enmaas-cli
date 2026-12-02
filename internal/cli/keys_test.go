@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rcook/enmaas-cli/internal/cli"
@@ -122,15 +123,105 @@ func TestKeysCreateCommand(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 
-	output := stdout.String()
-	if !strings.Contains(output, "key-id") || !strings.Contains(output, "sk-oai-secret") {
-		t.Errorf("output does not contain key details:\n%s", output)
-	}
-	if strings.Contains(output, "bearer-token") {
-		t.Error("output leaked bearer token")
+	const want = `API key created
+  ID: key-id
+  Name: dev
+  Key: sk-oai-secret
+  Prefix: sk-oai-prefix
+  Created: 2026-11-21T12:00:00Z
+`
+	if stdout.String() != want || stderr.Len() != 0 {
+		t.Error("successful text output differs from the key creation contract")
 	}
 }
 
+type limitedKeyOutput struct {
+	limit    int
+	written  int
+	attempts int
+	failure  error
+}
+
+func (output *limitedKeyOutput) Write(data []byte) (int, error) {
+	output.attempts++
+	written := min(len(data), output.limit-output.written)
+	output.written += written
+	if written < len(data) {
+		return written, output.failure
+	}
+	return written, nil
+}
+
+func TestKeysCreateCommandOutputFailure(t *testing.T) {
+	const key = "synthetic-one-time-output-key"
+	const deliveredHeader = len("API key created\n")
+	const confirmed = "API key creation was confirmed, but credential delivery failed. "
+	const recovery = "Reconcile key ID \"fixture-id\" before retrying."
+	const recentKeys = "Reconcile the caller's recent keys, including ephemeral keys, before retrying."
+	sinkFailure := fmt.Errorf("synthetic writer detail containing %s", key)
+	for _, tc := range []struct {
+		name              string
+		args              []string
+		limit, writes     int
+		failure           error
+		id, key, guidance string
+	}{
+		{"text zero bytes", []string{"--name", "dev"}, 0, 1, sinkFailure, "fixture-id", key, recovery},
+		{"text partial write with error", []string{"--name", "dev"}, deliveredHeader + 3, 2, sinkFailure, "fixture-id", key, recovery},
+		{"text short write without error", []string{"--ephemeral"}, deliveredHeader + 3, 2, nil, "fixture-id", key, recovery},
+		{"JSON write error", []string{"--name", "dev", "--json"}, 0, 1, sinkFailure, "fixture-id", key, recovery},
+		{"JSON short write without error", []string{"--ephemeral", "--json"}, 3, 1, nil, "fixture-id", key, recovery},
+		{"identifier echoes key", []string{"--ephemeral", "--json"}, 0, 1, sinkFailure, "id-" + key, key, recentKeys},
+		{"quoted identifier echoes key", []string{"--ephemeral", "--json"}, 0, 1, sinkFailure, "sk-oai-fixture\u202eid", `sk-oai-fixture\u202eid`, recentKeys},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/v1/api-keys" {
+					t.Error("unexpected request after key creation")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"id":%q,"key":%q}`, tc.id, tc.key)
+			}))
+			defer server.Close()
+
+			stdout := &limitedKeyOutput{limit: tc.limit, failure: tc.failure}
+			var stderr bytes.Buffer
+			command := cli.NewRootCommand(stdout, &stderr)
+			command.SetArgs(append([]string{"--server", server.URL, "--username", "user@example.com", "--groups", "GE", "keys", "create"}, tc.args...))
+			err := command.Execute()
+			if err == nil || err.Error() != confirmed+tc.guidance {
+				t.Error("expected confirmed-creation guidance after output failure")
+			}
+			diagnostic := stderr.String()
+			if err != nil {
+				diagnostic += "\n" + err.Error()
+			}
+			if strings.Contains(diagnostic, tc.key) {
+				t.Error("diagnostic exposed the one-time key")
+			}
+			if strings.Contains(diagnostic, sinkFailure.Error()) {
+				t.Error("diagnostic exposed the writer error")
+			}
+			if stdout.written != tc.limit || stdout.attempts != tc.writes {
+				t.Errorf("wrote %d bytes in %d attempts, want %d bytes in %d attempts", stdout.written, stdout.attempts, tc.limit, tc.writes)
+			}
+			if count := requests.Load(); count != 1 {
+				t.Errorf("made %d requests, want exactly one POST", count)
+			}
+		})
+	}
+}
+
+// TestKeysCreateCommandConfirmsMutation verifies that key creation success
+// is confirmed by the verified MaaS response contract: the created record
+// must carry a safe non-empty identifier and the one-time key value, and
+// the mutation request must never follow a redirect. An empty, null,
+// malformed or incomplete 2xx body is an unconfirmed mutation, not a
+// success, and the one-time key value must never reach error output.
 func TestKeysCreateCommandConfirmsMutation(t *testing.T) {
 	const marker = "sk-oai-synthetic-marker"
 	for _, tc := range []struct {
@@ -400,15 +491,18 @@ func TestKeysCreateCommandJSON(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 
-	var output struct {
-		ID  string `json:"id"`
-		Key string `json:"key"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
-		t.Fatalf("invalid JSON output: %v\n%s", err, stdout.String())
-	}
-	if output.ID != "key-id" || output.Key != "sk-oai-secret" {
-		t.Errorf("JSON output = %#v", output)
+	const want = `{
+  "key": "sk-oai-secret",
+  "keyPrefix": "sk-oai-prefix",
+  "id": "key-id",
+  "name": "dev",
+  "subscription": "",
+  "createdAt": "2026-11-21T12:00:00Z",
+  "ephemeral": false
+}
+`
+	if stdout.String() != want || stderr.Len() != 0 {
+		t.Error("successful JSON output differs from the key creation contract")
 	}
 }
 

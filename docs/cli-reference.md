@@ -112,6 +112,14 @@ unconfirmed. Reconcile the requested name or, for a nameless ephemeral key,
 the caller's recent keys before retrying. When available, the diagnostic
 retains the HTTP status without including response bodies or key values.
 
+If creation is confirmed and a write fails, the CLI reports failed delivery.
+Some text or JSON may already have been written. Check the confirmed ID or
+list recent caller-owned keys with `keys list --include-ephemeral` before
+retrying. If the secret was lost, reconcile and revoke the exact key before
+creating a replacement. The command performs no automatic retry or revocation.
+If a closed pipe terminates the process before the error can be printed,
+reconcile the key state before retrying.
+
 | Flag | Description |
 |---|---|
 | `--name` | Key name. Required unless `--ephemeral` is set. |
