@@ -6,26 +6,70 @@
 
 | Flag | Environment variable | Description |
 |---|---|---|
-| `--server` | `ENMAAS_SERVER` | API server URL. Defaults to `http://localhost:8080`. |
+| `--server` | `ENMAAS_SERVER` | HTTP or HTTPS service base URL. Base paths are supported. User information, query strings, and fragments are rejected. Defaults to `http://localhost:8080`. |
 | `--token` | `ENMAAS_TOKEN` | Bearer token or complete API key, depending on the command. |
 | `--username` | `ENMAAS_USERNAME` | Trusted caller identity sent as `X-MaaS-Username`. |
 | `--groups` | `ENMAAS_GROUPS` | Comma-separated caller groups sent as `X-MaaS-Group`. |
 | `--tenant` | `ENMAAS_TENANT` | Tenant sent as `X-MaaS-Tenant`. |
-| `--timeout` | none | API request timeout. Defaults to `30s`. |
+| `--origin` | `ENMAAS_ORIGIN` | Public management origin sent as the `Origin` header on session-authenticated requests. Optional; see below. |
+| `--ca-file` | `ENMAAS_CA_FILE` | PEM file of certificate authorities that supplement system trust for HTTPS requests. Optional; see below. |
+| `--timeout` | `ENMAAS_TIMEOUT` | API request timeout. Defaults to `30s`. Invalid, zero, or negative environment durations are rejected before any request; an explicit flag overrides the environment value. |
 | `--json` | none | Emit stable JSON. |
-| `--color` | none | ANSI color mode: `auto`, `always`, or `never`. |
+| `--color` | none | Color mode: `auto`, `always`, or `never`. Accepted and validated; color output is not yet implemented. |
 | `-h`, `--help` | none | Show help for a command. |
 | `-v`, `--version` | none | Show the CLI version. |
 
 ## Authentication and servers
 
-- `health` and `ready` require no authentication.
-- `keys` commands use trusted identity headers and point `--server` at the MaaS API.
-- `quota me` uses `--token` as the caller's complete API key, establishes a dashboard session, and can read only that caller's effective quota.
-- `quota get` and `quota set` use `--token` as a complete API key, establish a dashboard session, and require an account authorized to administer the global quota policy.
-- `usage`, `models`, and `policy` commands use service bearer tokens and point `--server` at the metering service.
-- `users` commands use the user-management bearer token and point `--server` at the metering service.
-- `users bulk-create --create-keys` additionally uses `--maas-server`, `--maas-username`, and `--maas-groups` to create keys through the MaaS API.
+Explicit flags override environment variables. Choose the approved service
+endpoint and the credential for the operation.
+
+| Commands | Server and credential |
+|---|---|
+| `health`, `ready` | PriceTag metering endpoint. The CLI sends no bearer. |
+| `keys create/list/get/revoke/config` | Approved MaaS endpoint. The CLI sends configured trusted caller headers and omits bearer credentials. |
+| `keys validate` | Internal MaaS endpoint. Supply a complete key through `--key-file` or `--key`. The key is sent in the request body. Prefer a restricted file. |
+| `usage user/report` | PriceTag usage-report bearer. |
+| `models list` | PriceTag model-catalog bearer. |
+| `models public` | Standalone gateway origin exposing the public catalog. The CLI sends no credential. |
+| `policy decide` | PriceTag internal policy bearer. The decision may write an audit record. |
+| `users create/list/bulk-create/deactivate/reactivate` | PriceTag partner user-management bearer. |
+| `users provision` | PriceTag management operator bearer. Route registration and access depend on the deployment. |
+| `quota me/get/set` | PriceTag management endpoint. Submit the caller's complete API key once in the login form. The CLI uses the returned session cookie for subsequent requests. |
+
+Use trusted MaaS identity headers through an approved private interface.
+The CLI requires both `--username` and `--groups` for creation, and a
+username for list, get and revoke. The backend can require extra identity
+headers. For example, the qualified single-server contracts require groups
+for authenticated key operations, including config. For optional synthetic
+key creation, `users bulk-create --create-keys` uses the separate
+`--maas-server`, `--maas-username` and `--maas-groups` settings.
+
+Load credentials into the intended invocation's `ENMAAS_TOKEN` environment
+when possible. Keep credential-bearing stdout, including direct key creation,
+out of logs. CLI diagnostics redact known submitted credentials on the
+relevant error paths. Go HTTP/2 diagnostic tracing can write request headers
+outside this redaction path. Keep it disabled for credentialed commands.
+
+For a private CA, pass a PEM bundle of trusted public certificates through
+`--ca-file` or `ENMAAS_CA_FILE`. The bundle supplements system trust.
+Invalid CA files fail before requests. HTTPS verifies certificate trust,
+hostnames and expiry, including the secondary MaaS connection in
+`users bulk-create --create-keys`.
+
+Set `--origin` for deployments that enforce a management Origin on session
+requests. Supply the approved HTTP(S) origin without a path, query, fragment
+or user information. It can differ from `--server` when using a tunnel.
+The CLI sends an explicit Origin verbatim on session login and quota mutation.
+With neither `--origin` nor `ENMAAS_ORIGIN` set, quota login and subsequent
+session requests use the server's scheme and host as Origin and send
+`Sec-Fetch-Site: same-origin`. An explicitly empty flag or environment value
+suppresses both automatic headers.
+
+Redirects, where allowed, stay within the original scheme, host and port.
+Exact-key get, creation, validation and revocation, quota sessions and the
+partner and management user changes reject redirects. See the
+[capability matrix](capability-matrix.md) for profile-specific limitations.
 
 ## Command reference
 
@@ -60,7 +104,23 @@ Create, inspect, revoke, and validate EnMaaS API keys.
 
 ### enmaas keys create
 
-Create a named or ephemeral API key.
+Create a named or ephemeral key through direct MaaS administration. Save the
+one-time value through a restricted delivery path. Direct keys bypass
+PriceTag's managed tracking and require explicit offboarding. Use the
+[onboarding runbook](onboarding.md) for recipient-owned managed issuance.
+
+A missing key ID, missing one-time value or failed request leaves creation
+unconfirmed. Reconcile the requested name or, for a nameless ephemeral key,
+the caller's recent keys before retrying. When available, the diagnostic
+retains the HTTP status without including response bodies or key values.
+
+If creation is confirmed and a write fails, the CLI reports failed delivery.
+Some text or JSON may already have been written. Check the confirmed ID or
+list recent caller-owned keys with `keys list --include-ephemeral` before
+retrying. If the secret was lost, reconcile and revoke the exact key before
+creating a replacement. The command performs no automatic retry or revocation.
+If a closed pipe terminates the process before the error can be printed,
+reconcile the key state before retrying.
 
 | Flag | Description |
 |---|---|
@@ -78,12 +138,18 @@ enmaas keys create --ephemeral
 
 ### enmaas keys list
 
-List API keys owned by a caller.
+List API keys. The caller identity comes from the global `--username` flag or `ENMAAS_USERNAME`; `--filter-username` searches a specific user's keys, and the server decides whether the caller is authorized to see them — non-administrators cannot search another user's keys. Without `--filter-username` no username filter is sent: non-administrators receive their own keys, and administrators may receive every key they are authorized to access.
+
+To explicitly filter results to the caller, pass the same value as both caller and filter:
+
+```sh
+enmaas --username admin keys list --filter-username admin
+```
 
 | Flag | Description |
 |---|---|
 | `--status` | Repeatable status filter. |
-| `--username` | Username filter. |
+| `--filter-username` | Username search filter, independent of the caller identity. |
 | `--subscription` | Subscription filter. |
 | `--include-ephemeral` | Include ephemeral keys. |
 | `--sort-by` | Sort field. Defaults to `created_at`. |
@@ -93,6 +159,8 @@ List API keys owned by a caller.
 
 ```sh
 enmaas keys list --status active --limit 20
+
+enmaas --username admin@example.com keys list --filter-username user@example.com
 ```
 
 ### enmaas keys config
@@ -105,7 +173,14 @@ enmaas keys config --json
 
 ### enmaas keys get ID
 
-Read one API key's metadata by ID.
+Read one API key's metadata by ID. The service must return HTTP 200 and
+metadata for the requested ID. The identifier must be a single non-empty
+path segment. Separators, whitespace and encoded characters are rejected
+before any request.
+
+`keys get` and `keys revoke` reject redirects so metadata verification and revocation stay bound to the exact key endpoint.
+Both commands reject a matching configured bearer in the ID position before
+contacting MaaS.
 
 ```sh
 enmaas keys get 00000000-0000-0000-0000-000000000000
@@ -113,7 +188,12 @@ enmaas keys get 00000000-0000-0000-0000-000000000000
 
 ### enmaas keys revoke ID
 
-Revoke one API key by ID.
+Revoke one API key by ID. The service must return HTTP 200 with the requested
+ID and explicit revoked status. If revocation cannot be confirmed, use
+`keys get` for that ID on the same MaaS endpoint with the same authorized
+identity and tenant before retrying. Only the matching ID with explicit
+revoked status confirms revocation on readback. The CLI sends no automatic
+retry or readback.
 
 ```sh
 enmaas keys revoke 00000000-0000-0000-0000-000000000000
@@ -121,7 +201,7 @@ enmaas keys revoke 00000000-0000-0000-0000-000000000000
 
 ### enmaas keys validate
 
-Validate a complete API key value.
+Validate a complete API key value. The service must return an explicit boolean validity result. Missing, null, or malformed validity fails the command.
 
 | Flag | Description |
 |---|---|
@@ -129,8 +209,7 @@ Validate a complete API key value.
 | `--key-file` | File containing the complete API key. |
 
 ```sh
-enmaas keys validate --key sk-example
-enmaas keys validate --key-file /path/to/key
+enmaas keys validate --key-file "$KEY_FILE"
 ```
 
 ### enmaas usage
@@ -168,10 +247,21 @@ Inspect the EnMaaS model catalog.
 
 ### enmaas models list
 
-List every available model.
+List every available model from the metering service's credential-protected catalog. Requires the model-catalog bearer token; unavailable on deployments without the catalog API.
 
 ```sh
 enmaas models list --json
+```
+
+### enmaas models public
+
+List the public model catalog served by a standalone EnMaaS gateway (`GET /v1/models`). Point `--server` at the gateway origin. The CLI sends no credential. The response lists the deployment's configured models. Recipient entitlement requires its own policy and inference checks.
+
+The text table escapes non-graphic characters in model IDs and owners.
+JSON retains the values returned by the service.
+
+```sh
+enmaas --server https://gateway.example.com:8443 models public --json
 ```
 
 ### enmaas policy
@@ -184,10 +274,10 @@ Evaluate whether a partner user may invoke or list a model.
 
 | Flag | Description |
 |---|---|
-| `--subject-id` | Policy subject UUID. |
+| `--subject-id` | Internal policy subject UUID from the policy administration API. A partner user UUID is a separate identifier. |
 | `--model` | Model ID. Required for `invoke`. |
 | `--action` | `invoke` or `list`. Defaults to `invoke`. |
-| `--tenant` | Tenant UUID or `default`. |
+| `--policy-tenant` | Tenant in the policy decision context. Defaults to `default`. This is the policy request's context tenant, not the caller's MaaS tenant: the root `--tenant` flag and `ENMAAS_TENANT` do not affect policy requests. Supplying `--tenant` to this command is rejected with a migration error. |
 
 ```sh
 enmaas policy decide \
@@ -201,7 +291,9 @@ Create, list, provision, deactivate, and reactivate partner users.
 
 ### enmaas users create
 
-Create one partner user from a stable UUID and tag set.
+Create one partner user from a stable UUID and tag set. Success requires
+HTTP 201 with the requested UUID and explicit `active: true`. If creation
+cannot be confirmed, reconcile the requested account before retrying.
 
 | Flag | Description |
 |---|---|
@@ -219,16 +311,22 @@ enmaas users create \
 
 ### enmaas users bulk-create
 
-Create multiple partner users and optionally one API key per user.
+Generate synthetic test accounts. Optional keys are created under the
+MaaS operator identity, expire after 30 days and have their one-time values
+discarded. Deactivating the generated accounts leaves those keys in place.
+For recipient-owned keys use the [managed onboarding workflow](onboarding.md).
+The command stops on the first failure and reports the counts of confirmed
+accounts and keys in the error. An unconfirmed account is excluded from
+the count and does not proceed to key creation.
 
 | Flag | Description |
 |---|---|
 | `--count` | Number of users to create. |
 | `--email-prefix` | Generated email prefix. |
 | `--key-name-prefix` | Generated key-name prefix. |
-| `--create-keys` | Create one API key per user. |
+| `--create-keys` | Create one API key per user, owned by the MaaS operator identity. |
 | `--maas-server` | MaaS API server used for key creation. |
-| `--maas-username` | Trusted key-service caller username. |
+| `--maas-username` | Trusted key-service caller username; owns the generated keys. |
 | `--maas-groups` | Trusted key-service caller groups. |
 
 ```sh
@@ -242,7 +340,15 @@ enmaas users bulk-create \
 
 ### enmaas users provision
 
-Provision or update a standalone management login and its role.
+Provision or update a standalone management login. Use the separate
+[management credential](#authentication-and-servers). Some source builds
+enable the route only in standalone-management mode. The verified published
+revision registers it unconditionally and still requires configured access.
+
+The response must contain a user ID, a non-blank role and an explicit active
+state. The CLI checks any requested role or active value. If confirmation
+fails, reconcile the requested subject before retrying. The error preserves
+the HTTP status when available and omits backend response content.
 
 | Flag | Description |
 |---|---|
@@ -265,8 +371,8 @@ List partner users with pagination and optional inactive-user inclusion.
 
 | Flag | Description |
 |---|---|
-| `--limit` | Page size. Defaults to `50`. |
-| `--offset` | Page offset. |
+| `--limit` | Page size, `1` or greater. Defaults to `50`. Non-positive values are rejected before any request. Larger values are forwarded as requested: the service enforces a revision-specific maximum page size and rejects oversized limits with an error (`100` on the published single-server revision, `500` on the source-build and main lines). |
+| `--offset` | Page offset, zero or greater. Negative values are rejected before any request. |
 | `--include-inactive` | Include inactive users. |
 
 ```sh
@@ -275,7 +381,11 @@ enmaas users list --limit 50 --offset 100 --include-inactive
 
 ### enmaas users deactivate ID
 
-Deactivate one partner user by UUID.
+Deactivate one partner user by UUID. Success requires HTTP 200 with the
+matching account ID, explicit `active: false` and no pending revocation.
+When the service reports it, the number of revoked keys is included.
+If the change cannot be confirmed, read back the account and its tracked-key
+state before retrying. The CLI sends no automatic retry or readback.
 
 ```sh
 enmaas users deactivate 00000000-0000-0000-0000-000000000000
@@ -283,7 +393,11 @@ enmaas users deactivate 00000000-0000-0000-0000-000000000000
 
 ### enmaas users reactivate ID
 
-Reactivate one previously deactivated partner user by UUID.
+Reactivate one previously deactivated partner user by UUID. Success requires
+HTTP 200 with the matching account ID, explicit `active: true` and no pending
+revocation. If the change cannot be confirmed, read back the account and its
+tracked-key state before retrying. The CLI sends no automatic retry or
+readback.
 
 ```sh
 enmaas users reactivate 00000000-0000-0000-0000-000000000000
@@ -295,15 +409,20 @@ Read your effective quota and manage the global monthly user quota policy.
 
 ### enmaas quota me
 
-Read the authenticated caller's effective monthly quota. The server identifies the caller from the API key; the CLI provides no way to select another user.
+Read the authenticated caller's effective monthly quota. The API key
+identifies the caller. The command fails if required fields are missing or
+malformed and preserves explicit zero and false values. Optional token-quota
+fields remain absent when the service omits them.
 
 ```sh
-enmaas quota me --token $ENMAAS_TOKEN
+ENMAAS_TOKEN="$RECIPIENT_API_KEY" enmaas quota me --json
 ```
 
 ### enmaas quota get
 
-Read the global monthly dollar and token quota policy.
+Read the global monthly dollar and optional token quota policy through an
+authorized administrator session. Required response fields must be present
+and correctly typed. Explicit zero and false are preserved.
 
 ```sh
 enmaas quota get --json
@@ -311,12 +430,20 @@ enmaas quota get --json
 
 ### enmaas quota set
 
-Update the global monthly quota policy.
+Update the default policy for all users through an authorized administrator
+session. The command confirms the requested
+values from the server's response. For USD, it compares the amount at the
+reference backend's cent precision, with half-cent ties rounded away from
+zero. An explicitly requested token limit must match exactly.
+
+If the command cannot confirm the update, run `enmaas quota get` against
+the same server before retrying. The backend can commit a change before
+returning a readback error.
 
 | Flag | Description |
 |---|---|
 | `--monthly-usd` | Default monthly dollar quota. Required. |
-| `--monthly-tokens` | Optional default monthly token quota. |
+| `--monthly-tokens` | Optional default monthly token quota. The command fails when the backend cannot confirm this field. |
 
 ```sh
 enmaas quota set --monthly-usd 100

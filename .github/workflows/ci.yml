@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - main
+      - 'candidate-ci/**'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,21 +20,154 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The candidate compiler is pinned explicitly; go.mod keeps the lower
+      # source-compatibility minimum. GOTOOLCHAIN=local prevents any silent
+      # toolchain substitution during tests and candidate builds.
+      GOTOOLCHAIN: local
+      # Fixed engineering candidate version. Not an approved release
+      # version, and deliberately not overridable through dispatch inputs.
+      CANDIDATE_VERSION: 0.1.0-dev
     steps:
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
         with:
-          go-version-file: go.mod
+          go-version: '1.26.11'
           cache: true
+
+      - name: Verify Go toolchain
+        run: |
+          test "$(go env GOVERSION)" = "go1.26.11" || { echo "unexpected toolchain: $(go env GOVERSION)"; exit 1; }
+          go version
 
       - name: Vet
         run: go vet ./...
 
       - name: Run all local tests
         run: make test-all
+
+      # Candidate verification path. Runs only on explicit candidate
+      # events: a manual workflow_dispatch, or a push to a branch under
+      # candidate-ci/**. Ordinary pull requests and pushes to main run the
+      # offline tests only. This is internal candidate verification, not a
+      # release: nothing is uploaded or published.
+      - name: Verify candidate source state
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "HEAD does not match GITHUB_SHA"; exit 1; }
+          test -z "$(git status --porcelain)" || { echo "working tree is not clean"; git status --porcelain; exit 1; }
+
+      - name: Build versioned candidates
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: make candidates VERSION="$CANDIDATE_VERSION" GOTOOLCHAIN=local
+
+      - name: Verify candidate manifest
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: make verify-candidates VERSION="$CANDIDATE_VERSION"
+
+      - name: Record candidate artifacts
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: |
+          ls -l dist/enmaas_"$CANDIDATE_VERSION"_linux_*
+          cat dist/SHA256SUMS
+
+      - name: Verify AMD64 binary architecture and metadata
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: |
+          binary="dist/enmaas_${CANDIDATE_VERSION}_linux_amd64"
+          file "$binary" | grep -q 'ELF 64-bit LSB executable, x86-64' || { echo "unexpected AMD64 binary format"; file "$binary"; exit 1; }
+          file "$binary" | grep -q 'statically linked' || { echo "AMD64 binary is not statically linked"; exit 1; }
+          # Fail-closed ELF inspection: a failed readelf is an error, not
+          # evidence of a missing interpreter.
+          if ! readelf -l "$binary" > /tmp/readelf-amd64.txt 2>&1; then
+            echo "AMD64 ELF inspection failed"; cat /tmp/readelf-amd64.txt; exit 1
+          fi
+          if grep -q INTERP /tmp/readelf-amd64.txt; then
+            echo "AMD64 binary has a dynamic interpreter"; exit 1
+          fi
+          # Exact field/value assertions: whole-line fixed-string matches, so
+          # a value merely containing the expected text does not pass.
+          metadata="$(go version -m "$binary")"
+          meta_exact() {
+            printf '%s\n' "$metadata" | grep -Fxq "$(printf '\tbuild\t%s=%s' "$1" "$2")"
+          }
+          printf '%s\n' "$metadata" | grep -Fxq "$(printf '%s: %s' "$binary" go1.26.11)" \
+            || { echo "AMD64 compiler version mismatch"; exit 1; }
+          meta_exact -trimpath true || { echo "AMD64 metadata: -trimpath is not exactly true"; exit 1; }
+          meta_exact CGO_ENABLED 0 || { echo "AMD64 metadata: CGO_ENABLED is not exactly 0"; exit 1; }
+          meta_exact GOOS linux || { echo "AMD64 metadata: GOOS is not exactly linux"; exit 1; }
+          meta_exact GOARCH amd64 || { echo "AMD64 metadata: GOARCH is not exactly amd64"; exit 1; }
+          meta_exact vcs.revision "$GITHUB_SHA" || { echo "AMD64 metadata: vcs.revision is not the exact checked-out revision"; exit 1; }
+          meta_exact vcs.modified false || { echo "AMD64 metadata: vcs.modified is not exactly false"; exit 1; }
+          echo "$metadata" | awk 'NR==1 || /^\tbuild\t/'
+
+      - name: Verify ARM64 binary architecture and metadata
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: |
+          binary="dist/enmaas_${CANDIDATE_VERSION}_linux_arm64"
+          file "$binary" | grep -q 'ELF 64-bit LSB executable, ARM aarch64' || { echo "unexpected ARM64 binary format"; file "$binary"; exit 1; }
+          file "$binary" | grep -q 'statically linked' || { echo "ARM64 binary is not statically linked"; exit 1; }
+          if ! readelf -l "$binary" > /tmp/readelf-arm64.txt 2>&1; then
+            echo "ARM64 ELF inspection failed"; cat /tmp/readelf-arm64.txt; exit 1
+          fi
+          if grep -q INTERP /tmp/readelf-arm64.txt; then
+            echo "ARM64 binary has a dynamic interpreter"; exit 1
+          fi
+          metadata="$(go version -m "$binary")"
+          meta_exact() {
+            printf '%s\n' "$metadata" | grep -Fxq "$(printf '\tbuild\t%s=%s' "$1" "$2")"
+          }
+          printf '%s\n' "$metadata" | grep -Fxq "$(printf '%s: %s' "$binary" go1.26.11)" \
+            || { echo "ARM64 compiler version mismatch"; exit 1; }
+          meta_exact -trimpath true || { echo "ARM64 metadata: -trimpath is not exactly true"; exit 1; }
+          meta_exact CGO_ENABLED 0 || { echo "ARM64 metadata: CGO_ENABLED is not exactly 0"; exit 1; }
+          meta_exact GOOS linux || { echo "ARM64 metadata: GOOS is not exactly linux"; exit 1; }
+          meta_exact GOARCH arm64 || { echo "ARM64 metadata: GOARCH is not exactly arm64"; exit 1; }
+          meta_exact vcs.revision "$GITHUB_SHA" || { echo "ARM64 metadata: vcs.revision is not the exact checked-out revision"; exit 1; }
+          meta_exact vcs.modified false || { echo "ARM64 metadata: vcs.modified is not exactly false"; exit 1; }
+          echo "$metadata" | awk 'NR==1 || /^\tbuild\t/'
+
+      - name: Verify runner architecture
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: |
+          test "$(uname -m)" = "x86_64" || { echo "unexpected runner architecture: $(uname -m)"; exit 1; }
+
+      - name: Execute the exact AMD64 candidate
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: |
+          ENMAAS_BIN="$PWD/dist/enmaas_${CANDIDATE_VERSION}_linux_amd64" \
+          ENMAAS_EXPECTED_VERSION="$CANDIDATE_VERSION" \
+          go test -tags compiled ./tests -run '^TestCompiledCLI$' -count=1
+
+      - name: Reject an incorrect expected version
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: |
+          candidate="$PWD/dist/enmaas_${CANDIDATE_VERSION}_linux_amd64"
+          if ENMAAS_BIN="$candidate" ENMAAS_EXPECTED_VERSION=0.1.0 \
+             go test -tags compiled ./tests -run '^TestCompiledCLI$' -count=1 > /tmp/candidate-negative.log 2>&1; then
+            echo "FAILED: an incorrect expected version was accepted"
+            cat /tmp/candidate-negative.log
+            exit 1
+          fi
+          # The nonzero exit must be the version mismatch itself. The
+          # harness prints the actual candidate version and the deliberately
+          # incorrect expected version; any other failure is unrelated and
+          # must fail this check.
+          grep -q 'ENMAAS_BIN reports' /tmp/candidate-negative.log \
+            && grep -q "enmaas version ${CANDIDATE_VERSION}" /tmp/candidate-negative.log \
+            && grep -q 'want exactly "enmaas version 0.1.0' /tmp/candidate-negative.log \
+            || { echo "FAILED: the command failed for an unrelated reason"; cat /tmp/candidate-negative.log; exit 1; }
+          echo "Negative check passed: incorrect expected version rejected with the version-mismatch diagnostic"
+          sed -n '1,3p' /tmp/candidate-negative.log
+
+      - name: Confirm tested binary still matches the manifest
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
+        run: make verify-candidates VERSION="$CANDIDATE_VERSION"
 
   package:
     name: Publish CLI container image

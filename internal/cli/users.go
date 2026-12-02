@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,7 @@ func newUsersCreateCommand() *cobra.Command {
 		Short:   "Create one partner user",
 		Long:    "Create one partner user from a stable UUID and tag set.",
 		Example: "  enmaas users create --email user@example.com --first-name Given --last-name Family",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			if strings.TrimSpace(email) == "" {
 				return fmt.Errorf("--email is required")
@@ -48,7 +50,7 @@ func newUsersCreateCommand() *cobra.Command {
 			user, err := meteringClient(command).CreatePartnerUser(command.Context(), metering.CreatePartnerUserRequest{
 				UserID: userID,
 				Tags:   partnerUserTags(email, firstName, lastName),
-			})
+			}, os.Getenv("ENMAAS_TOKEN"))
 			if err != nil {
 				return err
 			}
@@ -80,10 +82,15 @@ func newUsersBulkCreateCommand() *cobra.Command {
 	var maasGroups []string
 
 	command := &cobra.Command{
-		Use:     "bulk-create",
-		Short:   "Create partner users and optionally create API keys",
-		Long:    "Create multiple partner users and optionally create one API key per user.",
+		Use:   "bulk-create",
+		Short: "Create partner users and optionally create API keys",
+		Long: "Create multiple partner users and optionally create one API key per user. " +
+			"Keys are created under the MaaS operator identity given by --maas-username: they are not " +
+			"associated with the created users, are not revoked when those users are deactivated, expire " +
+			"after 30 days, and their one-time secret values are discarded. This command is intended for " +
+			"synthetic test-data generation, not credential delivery.",
 		Example: "  enmaas users bulk-create --count 10 --create-keys --maas-server http://127.0.0.1:18080 --maas-username admin --maas-groups GE",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			if count <= 0 {
 				return fmt.Errorf("--count must be greater than zero")
@@ -93,15 +100,22 @@ func newUsersBulkCreateCommand() *cobra.Command {
 			}
 
 			users := meteringClient(command)
+			configuredBearer := os.Getenv("ENMAAS_TOKEN")
 			var keys *apikeys.Client
 			if createKeys {
-				keys = apikeys.New(httpapi.New(maasServer, "", RootOptionsFromCommand(command).Timeout), apikeys.Identity{
+				if err := validateServiceURL(maasServer); err != nil {
+					return fmt.Errorf("--maas-server: %w", err)
+				}
+				keys = apikeys.New(httpapi.NewWithCACertPool(maasServer, "", RootOptionsFromCommand(command).Timeout, caCertPool(command)), apikeys.Identity{
 					Username: maasUsername,
 					Groups:   maasGroups,
 				})
 			}
 
-			createdKeys := 0
+			createdUsers, createdKeys := 0, 0
+			withProgress := func(err error) error {
+				return fmt.Errorf("bulk creation stopped (created_users=%d created_keys=%d): %w", createdUsers, createdKeys, err)
+			}
 			for index := 1; index <= count; index++ {
 				random := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 				email := fmt.Sprintf("%s-%s@example.com", emailPrefix, random)
@@ -109,10 +123,11 @@ func newUsersBulkCreateCommand() *cobra.Command {
 				_, err := users.CreatePartnerUser(command.Context(), metering.CreatePartnerUserRequest{
 					UserID: userID,
 					Tags:   partnerUserTags(email, "Bulk", strconv.Itoa(index)),
-				})
+				}, configuredBearer)
 				if err != nil {
-					return err
+					return withProgress(err)
 				}
+				createdUsers++
 				if keys == nil {
 					continue
 				}
@@ -123,10 +138,10 @@ func newUsersBulkCreateCommand() *cobra.Command {
 					Labels:    map[string]string{"source": "enmaas-cli"},
 				})
 				if err != nil {
-					return err
+					return withProgress(err)
 				}
 				if key.ID == "" || key.Name != keyName {
-					return fmt.Errorf("key service returned an incomplete response")
+					return withProgress(fmt.Errorf("key service returned an incomplete response"))
 				}
 				createdKeys++
 			}
@@ -134,7 +149,7 @@ func newUsersBulkCreateCommand() *cobra.Command {
 			result := struct {
 				CreatedUsers int `json:"created_users"`
 				CreatedKeys  int `json:"created_keys"`
-			}{CreatedUsers: count, CreatedKeys: createdKeys}
+			}{CreatedUsers: createdUsers, CreatedKeys: createdKeys}
 			if RootOptionsFromCommand(command).JSON {
 				return writeJSON(command, result)
 			}
@@ -165,6 +180,7 @@ func newUsersProvisionCommand() *cobra.Command {
 		Short:   "Provision or update a management login",
 		Long:    "Provision or update a standalone management login and its role.",
 		Example: "  enmaas users provision --subject admin --name 'Platform Admin' --role super_admin --active",
+		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			if strings.TrimSpace(subject) == "" || strings.TrimSpace(name) == "" {
 				return fmt.Errorf("--subject and --name are required")
@@ -211,6 +227,20 @@ func newUsersListCommand() *cobra.Command {
 		Long:    "List partner users with pagination and optional inactive-user inclusion.",
 		Example: "  enmaas users list --limit 50 --offset 100 --include-inactive",
 		RunE: func(command *cobra.Command, args []string) error {
+			// Every verified PriceTag revision rejects non-positive limits
+			// and negative offsets on the partner user listing. Each also
+			// enforces a revision-specific maximum page size and rejects
+			// oversized limits with HTTP 400 (100 on the published
+			// single-server revision, 500 on the source build and the main
+			// line), so the CLI validates only what every revision agrees
+			// on and forwards any positive limit, letting the service
+			// apply its own bound rather than guessing a shared value.
+			if limit < 1 {
+				return fmt.Errorf("--limit must be greater than or equal to one")
+			}
+			if offset < 0 {
+				return fmt.Errorf("--offset must be greater than or equal to zero")
+			}
 			page, err := meteringClient(command).ListPartnerUsers(command.Context(), limit, offset, includeInactive)
 			if err != nil {
 				return err
@@ -271,11 +301,15 @@ func renderPartnerUser(command *cobra.Command, user metering.PartnerUser) error 
 	if RootOptionsFromCommand(command).JSON {
 		return writeJSON(command, user)
 	}
-	writeLines(command,
+	lines := []string{
 		"Partner user",
 		fmt.Sprintf("  ID: %s", user.UserID),
 		fmt.Sprintf("  Active: %s", strconv.FormatBool(user.Active)),
-	)
+	}
+	if user.KeysRevoked != nil {
+		lines = append(lines, fmt.Sprintf("  Keys revoked: %d", *user.KeysRevoked))
+	}
+	writeLines(command, lines...)
 	return nil
 }
 

@@ -1,5 +1,3 @@
-//go:build functional
-
 package tests
 
 import (
@@ -23,6 +21,7 @@ func TestContractShapes(t *testing.T) {
 	}{
 		{name: "api key create", fixture: "contracts/api-key-create.json", responseType: reflect.TypeOf(apikeys.CreateResponse{}), value: apikeys.CreateResponse{}},
 		{name: "model catalog", fixture: "contracts/model-catalog.json", responseType: reflect.TypeOf(metering.ModelCatalogResponse{}), value: metering.ModelCatalogResponse{}},
+		{name: "public model catalog", fixture: "contracts/public-model-catalog.json", responseType: reflect.TypeOf(metering.PublicModelCatalog{}), value: metering.PublicModelCatalog{}},
 		{name: "usage report", fixture: "contracts/usage-report.json", responseType: reflect.TypeOf(metering.PartnerUsersUsageReport{}), value: metering.PartnerUsersUsageReport{}},
 		{name: "policy decision", fixture: "contracts/policy-decision.json", responseType: reflect.TypeOf(metering.PolicyDecision{}), value: metering.PolicyDecision{}},
 		{name: "user quota", fixture: "contracts/user-quota.json", responseType: reflect.TypeOf(metering.UserQuota{}), value: metering.UserQuota{}},

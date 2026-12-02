@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -13,7 +14,18 @@ import (
 
 func meteringClient(command *cobra.Command) *metering.Client {
 	options := RootOptionsFromCommand(command)
-	return metering.New(httpapi.New(options.Server, options.Token, options.Timeout))
+	return metering.New(httpapi.NewWithCACertPool(options.Server, options.Token, options.Timeout, caCertPool(command)))
+}
+
+// healthClient builds a token-free metering client for the CLI's
+// unauthenticated endpoints — health, readiness, and the standalone
+// gateway's public model catalog: the transport carries no bearer, so a
+// configured token is never transmitted to endpoints that require no
+// credentials. Server, timeout, and private-CA trust follow the global
+// configuration.
+func healthClient(command *cobra.Command) *metering.Client {
+	options := RootOptionsFromCommand(command)
+	return metering.New(httpapi.NewWithCACertPool(options.Server, "", options.Timeout, caCertPool(command)))
 }
 
 func newHealthCommand() *cobra.Command {
@@ -24,7 +36,7 @@ func newHealthCommand() *cobra.Command {
 		Example: "  enmaas health\n" +
 			"  enmaas --json health",
 		RunE: func(command *cobra.Command, args []string) error {
-			health, err := meteringClient(command).Health(command.Context())
+			health, err := healthClient(command).Health(command.Context())
 			if err != nil {
 				return err
 			}
@@ -48,7 +60,7 @@ func newReadyCommand() *cobra.Command {
 		Long:    "Check whether the EnMaaS metering service is ready to serve requests.",
 		Example: "  enmaas ready",
 		RunE: func(command *cobra.Command, args []string) error {
-			health, err := meteringClient(command).Ready(command.Context())
+			health, err := healthClient(command).Ready(command.Context())
 			if err != nil {
 				return err
 			}
@@ -81,6 +93,7 @@ func newUsageUserCommand() *cobra.Command {
 		Short:   "Read one user's month-to-date usage",
 		Long:    "Read one user's usage totals for the current month.",
 		Example: "  enmaas usage user user@example.com",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			report, err := meteringClient(command).UserUsage(command.Context(), args[0])
 			if err != nil {
@@ -175,14 +188,60 @@ func newModelsCommand() *cobra.Command {
 			if RootOptionsFromCommand(command).JSON {
 				return writeJSON(command, models)
 			}
-			writeLines(command, "ID  OWNER")
+			if err := writeLines(command, "ID  OWNER"); err != nil {
+				return err
+			}
 			for _, model := range models.Data {
-				writeLines(command, fmt.Sprintf("%s  %s", model.ID, model.OwnedBy))
+				if err := writeLines(command, fmt.Sprintf("%s  %s", model.ID, model.OwnedBy)); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
 	})
+	command.AddCommand(newModelsPublicCommand())
 	return command
+}
+
+func newModelsPublicCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "public",
+		Short: "List the standalone gateway's public model catalog",
+		Long: "List the public model catalog served by a standalone EnMaaS gateway (GET /v1/models). " +
+			"The endpoint is unauthenticated: no credential is sent, and a configured token is never forwarded to the gateway. " +
+			"Point --server at the gateway origin. The catalog lists the models the deployment is configured to route; " +
+			"it is not proof of any recipient's model entitlement. Use models list for the metering service's " +
+			"credential-protected catalog.",
+		Example: "  enmaas --server https://gateway.example.com:8443 models public --json",
+		Args:    cobra.NoArgs,
+		RunE: func(command *cobra.Command, args []string) error {
+			catalog, err := healthClient(command).PublicModels(command.Context())
+			if err != nil {
+				return err
+			}
+			if RootOptionsFromCommand(command).JSON {
+				return writeJSON(command, catalog)
+			}
+			if err := writeLines(command, "ID  OWNER"); err != nil {
+				return err
+			}
+			for _, model := range catalog.Data {
+				if err := writeLines(command, publicCatalogCell(model.ID)+"  "+publicCatalogCell(model.OwnedBy)); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func publicCatalogCell(value string) string {
+	for _, character := range value {
+		if !unicode.IsGraphic(character) {
+			return strconv.QuoteToGraphic(value)
+		}
+	}
+	return value
 }
 
 func newPolicyCommand() *cobra.Command {
@@ -196,14 +255,23 @@ func newPolicyCommand() *cobra.Command {
 }
 
 func newPolicyDecideCommand() *cobra.Command {
-	var subjectID, modelID, action, tenant string
+	var subjectID, modelID, action, policyTenant string
 
 	command := &cobra.Command{
-		Use:     "decide",
-		Short:   "Evaluate one model access decision",
-		Long:    "Evaluate whether a partner user may invoke or list a model.",
-		Example: "  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o",
+		Use:   "decide",
+		Short: "Evaluate one model access decision",
+		Long:  "Evaluate whether a partner user may invoke or list a model.",
+		Example: "  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o\n" +
+			"  enmaas policy decide --subject-id 00000000-0000-0000-0000-000000000000 --model gpt-4o --policy-tenant default",
 		RunE: func(command *cobra.Command, args []string) error {
+			// The policy context tenant was previously accepted through a
+			// local --tenant flag that shadowed the root flag. Reject an
+			// explicit --tenant here rather than silently accepting it as
+			// caller tenant identity, which has no effect on policy
+			// requests.
+			if command.Flags().Changed("tenant") {
+				return fmt.Errorf("--tenant is not accepted by policy decide: use --policy-tenant for the policy context tenant")
+			}
 			if subjectID == "" {
 				return fmt.Errorf("--subject-id is required")
 			}
@@ -217,7 +285,7 @@ func newPolicyDecideCommand() *cobra.Command {
 				Subject:  metering.PolicySubject{Type: "partner_user", ID: subjectID},
 				Resource: metering.PolicyResource{Type: "model", ID: modelID},
 				Action:   metering.PolicyAction{Name: action},
-				Context:  metering.PolicyContext{Tenant: tenant},
+				Context:  metering.PolicyContext{Tenant: policyTenant},
 			})
 			if err != nil {
 				return err
@@ -241,6 +309,6 @@ func newPolicyDecideCommand() *cobra.Command {
 	command.Flags().StringVar(&subjectID, "subject-id", "", "policy subject UUID")
 	command.Flags().StringVar(&modelID, "model", "", "model ID")
 	command.Flags().StringVar(&action, "action", "invoke", "policy action: invoke or list")
-	command.Flags().StringVar(&tenant, "tenant", "default", "tenant UUID or default")
+	command.Flags().StringVar(&policyTenant, "policy-tenant", "default", "tenant in the policy decision context")
 	return command
 }

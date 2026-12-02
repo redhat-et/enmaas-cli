@@ -1,0 +1,22 @@
+List the public model catalog served by a standalone EnMaaS gateway (GET /v1/models). The endpoint is unauthenticated: no credential is sent, and a configured token is never forwarded to the gateway. Point --server at the gateway origin. The catalog lists the models the deployment is configured to route; it is not proof of any recipient's model entitlement. Use models list for the metering service's credential-protected catalog.
+
+Usage:
+  enmaas models public [flags]
+
+Examples:
+  enmaas --server https://gateway.example.com:8443 models public --json
+
+Flags:
+  -h, --help   help for public
+
+Global Flags:
+      --ca-file string     PEM file of certificate authorities that supplement system trust
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --origin string      public management origin sent as the Origin header on session-authenticated requests
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username
