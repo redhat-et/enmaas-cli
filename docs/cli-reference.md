@@ -363,7 +363,11 @@ enmaas users list --limit 50 --offset 100 --include-inactive
 
 ### enmaas users deactivate ID
 
-Deactivate one partner user by UUID. When the service reports it, the number of revoked keys is included in the output.
+Deactivate one partner user by UUID. Success requires HTTP 200 with the
+matching account ID, explicit `active: false` and no pending revocation.
+When the service reports it, the number of revoked keys is included.
+If the change cannot be confirmed, read back the account and its tracked-key
+state before retrying. The CLI sends no automatic retry or readback.
 
 ```sh
 enmaas users deactivate 00000000-0000-0000-0000-000000000000
@@ -371,7 +375,11 @@ enmaas users deactivate 00000000-0000-0000-0000-000000000000
 
 ### enmaas users reactivate ID
 
-Reactivate one previously deactivated partner user by UUID.
+Reactivate one previously deactivated partner user by UUID. Success requires
+HTTP 200 with the matching account ID, explicit `active: true` and no pending
+revocation. If the change cannot be confirmed, read back the account and its
+tracked-key state before retrying. The CLI sends no automatic retry or
+readback.
 
 ```sh
 enmaas users reactivate 00000000-0000-0000-0000-000000000000

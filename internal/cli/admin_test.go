@@ -1184,3 +1184,35 @@ func TestFlagOnlyMutationsRejectUnexpectedArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestUsersLifecycleRejectsUnconfirmedResponses(t *testing.T) {
+	const id = "cab00000-0000-4000-8000-000000000001"
+	for _, tc := range []struct {
+		verb, name, body string
+		status           int
+	}{
+		{"deactivate", "missing active", "{\"user_id\":\"" + id + "\"}", 200},
+		{"deactivate", "active", "{\"user_id\":\"" + id + "\",\"active\":true}", 200},
+		{"deactivate", "no content", "", 204},
+		{"reactivate", "wrong account", "{\"user_id\":\"other-account\",\"active\":true}", 200},
+		{"reactivate", "inactive", "{\"user_id\":\"" + id + "\",\"active\":false}", 200},
+	} {
+		t.Run(tc.verb+"/"+tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			cmd := cli.NewRootCommand(&stdout, &stderr)
+			cmd.SetArgs([]string{"--server", server.URL, "--token", "fixture", "--json", "users", tc.verb, id})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "may have applied") ||
+				strings.Contains(err.Error(), "other-account") || stdout.Len() != 0 || requests.Load() != 1 {
+				t.Fatalf("got %d requests, stdout %q, error %v", requests.Load(), stdout.String(), err)
+			}
+		})
+	}
+}
