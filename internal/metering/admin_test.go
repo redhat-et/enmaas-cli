@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -257,4 +259,66 @@ func TestReactivatePartnerUser(t *testing.T) {
 
 func float64Ptr(value float64) *float64 {
 	return &value
+}
+
+func TestPartnerLifecycleConfirmsIdentityAndState(t *testing.T) {
+	const id = "cab00000-0000-4000-8000-000000000001"
+	for _, op := range []struct {
+		name, method, suffix string
+		active               bool
+		invoke               func(*metering.Client, context.Context, string) (metering.PartnerUser, error)
+	}{
+		{"deactivate", http.MethodDelete, "", false, (*metering.Client).DeactivatePartnerUser},
+		{"reactivate", http.MethodPost, "/reactivate", true, (*metering.Client).ReactivatePartnerUser},
+	} {
+		active := strconv.FormatBool(op.active)
+		valid := "{\"user_id\":\"" + id + "\",\"active\":" + active
+		for _, tc := range []struct {
+			name, body string
+			status     int
+		}{
+			{"confirmation", valid + ",\"tags\":{\"email\":\"fixture@example.test\"},\"keys_revoked\":0}", 200},
+			{"missing active", "{\"user_id\":\"" + id + "\"}", 200},
+			{"null active", "{\"user_id\":\"" + id + "\",\"active\":null}", 200},
+			{"invalid active", "{\"user_id\":\"" + id + "\",\"active\":\"false\"}", 200},
+			{"wrong id", "{\"user_id\":\"other-account\",\"active\":" + active + "}", 200},
+			{"missing id", "{\"active\":" + active + "}", 200},
+			{"wrong state", "{\"user_id\":\"" + id + "\",\"active\":" + strconv.FormatBool(!op.active) + "}", 200},
+			{"revocation pending", valid + ",\"key_revocation_pending\":true}", 200},
+			{"empty", "", 200},
+			{"no content", "", 204},
+			{"accepted only", valid + "}", 202},
+		} {
+			t.Run(op.name+"/"+tc.name, func(t *testing.T) {
+				var requests atomic.Int32
+				input := strings.ToUpper(id)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					if r.Method != op.method || r.URL.Path != "/api/v1/users/"+input+op.suffix {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer server.Close()
+
+				client := metering.New(httpapi.New(server.URL, "", time.Second))
+				user, err := op.invoke(client, context.Background(), input)
+				if requests.Load() != 1 {
+					t.Errorf("got %d requests, want one", requests.Load())
+				}
+				if tc.name == "confirmation" {
+					if err != nil || user.UserID != id || user.Active != op.active ||
+						user.KeysRevoked == nil || *user.KeysRevoked != 0 || user.Tags["email"] != "fixture@example.test" {
+						t.Fatalf("valid response did not preserve confirmed fields: %#v, %v", user, err)
+					}
+					return
+				}
+				if err == nil || user.UserID != "" || !strings.Contains(err.Error(), "may have applied") ||
+					!strings.Contains(err.Error(), "tracked-key state before retrying") || strings.Contains(err.Error(), "other-account") {
+					t.Fatalf("expected a safe unconfirmed result, got %#v, %v", user, err)
+				}
+			})
+		}
+	}
 }

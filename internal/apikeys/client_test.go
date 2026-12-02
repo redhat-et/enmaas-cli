@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -140,6 +141,7 @@ func TestGetRevokeAndValidateUseCorrectPaths(t *testing.T) {
 			},
 			method: http.MethodGet,
 			path:   "/v1/api-keys/key-id",
+			body:   `{"id":"key-id","status":"active"}`,
 		},
 		{
 			name: "revoke",
@@ -149,6 +151,7 @@ func TestGetRevokeAndValidateUseCorrectPaths(t *testing.T) {
 			},
 			method: http.MethodDelete,
 			path:   "/v1/api-keys/key-id",
+			body:   `{"id":"key-id","status":"revoked"}`,
 		},
 		{
 			name: "validate",
@@ -268,3 +271,142 @@ func TestValidateRequiresExplicitBoolean(t *testing.T) {
 }
 
 func boolPointer(value bool) *bool { return &value }
+
+func TestExactKeyResponsesRequireConfirmation(t *testing.T) {
+	const id = "opaque-Key_1"
+	const revoked = "{\"id\":\"" + id + "\",\"status\":\"revoked\"}"
+	for _, tc := range []struct {
+		name, method, body, wantState string
+		status                        int
+	}{
+		{"get active", http.MethodGet, "{\"id\":\"" + id + "\",\"status\":\"active\"}", "active", 200},
+		{"get expired", http.MethodGet, "{\"id\":\"" + id + "\",\"status\":\"expired\"}", "expired", 200},
+		{"get revoked", http.MethodGet, revoked, "revoked", 200},
+		{"get nonmatching id", http.MethodGet, "{\"id\":\"opaque-key_1\",\"status\":\"revoked\"}", "", 200},
+		{"get missing id", http.MethodGet, "{\"status\":\"active\"}", "", 200},
+		{"get empty", http.MethodGet, "", "", 200},
+		{"get accepted", http.MethodGet, revoked, "", 202},
+		{"get no content", http.MethodGet, "", "", 204},
+		{"get missing", http.MethodGet, "untrusted-response-marker", "", 404},
+		{"revoke confirmed", http.MethodDelete, revoked, "revoked", 200},
+		{"revoke nonmatching id", http.MethodDelete, "{\"id\":\"untrusted-response-marker\",\"status\":\"revoked\"}", "", 200},
+		{"revoke missing id", http.MethodDelete, "{\"status\":\"revoked\"}", "", 200},
+		{"revoke empty", http.MethodDelete, "", "", 200},
+		{"revoke malformed", http.MethodDelete, "{\"untrusted-response-marker\":", "", 200},
+		{"revoke active", http.MethodDelete, "{\"id\":\"" + id + "\",\"status\":\"active\"}", "", 200},
+		{"revoke missing status", http.MethodDelete, "{\"id\":\"" + id + "\"}", "", 200},
+		{"revoke accepted", http.MethodDelete, revoked, "", 202},
+		{"revoke no content", http.MethodDelete, "", "", 204},
+		{"revoke missing", http.MethodDelete, "untrusted-response-marker", "", 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != tc.method || r.URL.Path != "/v1/api-keys/"+id {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client := apikeys.New(httpapi.New(server.URL, "", time.Second), identity())
+			operation := client.Get
+			if tc.method == http.MethodDelete {
+				operation = client.Revoke
+			}
+			key, err := operation(context.Background(), id)
+			if requests.Load() != 1 {
+				t.Errorf("got %d requests, want one", requests.Load())
+			}
+			if tc.wantState != "" {
+				if err != nil || key.ID != id || key.Status != tc.wantState {
+					t.Fatalf("got %#v, %v, want matching key with status %q", key, err, tc.wantState)
+				}
+				return
+			}
+			if err == nil || key.ID != "" || strings.Contains(err.Error(), "untrusted-response-marker") ||
+				!strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
+				t.Fatalf("expected a safe HTTP %d diagnostic and no result, got %#v, %v", tc.status, key, err)
+			}
+			if tc.method == http.MethodDelete {
+				for _, want := range []string{"requested API key", "could not be confirmed", "keys get", "same MaaS endpoint", "tenant"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("diagnostic %q missing %q", err, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestExactKeyPreservesStrictIdentityCode(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		wantCode   bool
+	}{
+		{"strict identity", `{"exceptionCode":"AUTH_FAILURE","error":"untrusted-marker"}`, 500, true},
+		{"free-form text", `{"error":"AUTH_FAILURE untrusted-marker"}`, 500, false},
+		{"unexpected status", `{"exceptionCode":"AUTH_FAILURE","error":"untrusted-marker"}`, 404, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client := apikeys.New(httpapi.New(server.URL, "", time.Second), identity())
+			for _, operation := range []func(context.Context, string) (apikeys.APIKey, error){client.Get, client.Revoke} {
+				_, err := operation(context.Background(), "fixture-id")
+				if err == nil || strings.Contains(err.Error(), "AUTH_FAILURE") != tc.wantCode ||
+					strings.Contains(err.Error(), "untrusted-marker") {
+					t.Fatalf("got %v, want safe diagnostic with AUTH_FAILURE=%t", err, tc.wantCode)
+				}
+			}
+		})
+	}
+}
+
+func TestExactKeyDiagnosticsOmitIdentifier(t *testing.T) {
+	const id = "opaque-\u202e-exact-ID"
+	for _, tc := range []struct {
+		name, body, location, detail string
+		status                       int
+	}{
+		{"not found", id, "", "404", 404},
+		{"strict identity", "{\"exceptionCode\":\"AUTH_FAILURE\",\"error\":" + strconv.Quote(id) + "}", "", "AUTH_FAILURE", 500},
+		{"unconfirmed", "{}", "", "HTTP 200", 200},
+		{"redirect", id, "/unexpected", "307", 307},
+		{"malformed redirect", id, "/%" + id, "request failed", 307},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.URL.Path != "/v1/api-keys/"+id {
+					t.Error("exact-key request changed path or followed a redirect")
+				}
+				if tc.location != "" {
+					w.Header().Set("Location", tc.location)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client := apikeys.New(httpapi.New(server.URL, "", time.Second), identity())
+			for _, action := range []func(context.Context, string) (apikeys.APIKey, error){client.Get, client.Revoke} {
+				requests.Store(0)
+				_, err := action(context.Background(), id)
+				if err == nil || !strings.Contains(err.Error(), tc.detail) || requests.Load() != 1 {
+					t.Fatalf("expected %q and one request, got %v (%d requests)", tc.detail, err, requests.Load())
+				}
+				for _, form := range []string{id, strconv.QuoteToASCII(id), url.PathEscape(id)} {
+					if strings.Contains(err.Error(), form) {
+						t.Error("exact-key diagnostic disclosed raw, quoted or URL-escaped identifier")
+					}
+				}
+			}
+		})
+	}
+}

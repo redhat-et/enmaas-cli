@@ -574,7 +574,7 @@ func (client *Client) DeactivatePartnerUser(ctx context.Context, userID string) 
 	if err != nil {
 		return PartnerUser{}, err
 	}
-	return decode[PartnerUser](response)
+	return confirmPartnerLifecycle(response, userID, false)
 }
 
 func (client *Client) ReactivatePartnerUser(ctx context.Context, userID string) (PartnerUser, error) {
@@ -588,7 +588,37 @@ func (client *Client) ReactivatePartnerUser(ctx context.Context, userID string) 
 	if err != nil {
 		return PartnerUser{}, err
 	}
-	return decode[PartnerUser](response)
+	return confirmPartnerLifecycle(response, userID, true)
+}
+
+func confirmPartnerLifecycle(response httpapi.Response, userID string, active bool) (PartnerUser, error) {
+	unconfirmed := func(reason string) (PartnerUser, error) {
+		return PartnerUser{}, fmt.Errorf("partner account change could not be confirmed (HTTP %d): %s. The change may have applied. Read back the exact account and its tracked-key state before retrying.", response.StatusCode, reason)
+	}
+	if response.StatusCode != http.StatusOK {
+		return unconfirmed("expected HTTP 200 with the account state")
+	}
+
+	var wire struct {
+		PartnerUser
+		Active            *bool `json:"active"`
+		RevocationPending bool  `json:"key_revocation_pending"`
+	}
+	if err := json.Unmarshal(response.Body, &wire); err != nil {
+		return unconfirmed("invalid account response")
+	}
+	// PriceTag normalizes UUID input before the lookup and returns the canonical ID.
+	if wire.UserID == "" || wire.UserID != strings.ToLower(strings.TrimSpace(userID)) {
+		return unconfirmed("response did not identify the requested account")
+	}
+	if wire.Active == nil || *wire.Active != active {
+		return unconfirmed("response did not confirm the requested active state")
+	}
+	if wire.RevocationPending {
+		return unconfirmed("key revocation is pending")
+	}
+	wire.PartnerUser.Active = *wire.Active
+	return wire.PartnerUser, nil
 }
 
 func (client *Client) ListPartnerUsers(ctx context.Context, limit, offset int, includeInactive bool) (PartnerUserPage, error) {

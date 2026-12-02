@@ -865,7 +865,11 @@ func TestKeysGetRevokeIdentity(t *testing.T) {
 		method = request.Method
 		path = request.URL.Path
 		identityHeader = request.Header.Get("X-MaaS-Username")
-		_, _ = writer.Write([]byte(`{"id":"key-id","name":"dev","username":"user@example.com","subscription":"","tenant":"t","creationDate":"2026-11-21T12:00:00Z","status":"active","ephemeral":false}`))
+		status := "active"
+		if request.Method == http.MethodDelete {
+			status = "revoked"
+		}
+		_, _ = fmt.Fprintf(writer, `{"id":"key-id","status":%q}`, status)
 	}))
 	defer server.Close()
 
@@ -940,7 +944,11 @@ func TestKeysGetRevokeValidateKeyID(t *testing.T) {
 		requests++
 		method = request.Method
 		path = request.URL.Path
-		_, _ = writer.Write([]byte(`{"id":"key-id","name":"dev","username":"user@example.com","subscription":"","tenant":"t","creationDate":"2026-11-21T12:00:00Z","status":"active","ephemeral":false}`))
+		status := "active"
+		if request.Method == http.MethodDelete {
+			status = "revoked"
+		}
+		_, _ = fmt.Fprintf(writer, `{"id":"key-id","status":%q}`, status)
 	}))
 	defer server.Close()
 
@@ -1068,5 +1076,107 @@ func TestKeysValidateRefusesRedirects(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "sk-validate-secret") {
 		t.Errorf("Execute() error leaked the API key: %v", err)
+	}
+}
+
+func TestKeysGetAndRevokeRejectUnconfirmedOutput(t *testing.T) {
+	for _, tc := range []struct {
+		verb, id, body string
+		status         int
+	}{
+		{"get", "expected-id", "{\"id\":\"untrusted-response-marker\",\"status\":\"active\"}", 200},
+		{"revoke", "expected-id", "{\"id\":\"expected-id\",\"status\":\"active\"}", 200},
+		{"revoke", "expected-id", "", 204},
+		{"revoke", "fixture\u202eID", "untrusted-response-marker", 404},
+	} {
+		t.Run(tc.verb+"/"+strconv.Itoa(tc.status), func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			for _, format := range [][]string{nil, {"--json"}} {
+				requests.Store(0)
+				var stdout, stderr bytes.Buffer
+				cmd := cli.NewRootCommand(&stdout, &stderr)
+				args := []string{"--server", server.URL, "--username", "fixture", "keys", tc.verb, tc.id}
+				cmd.SetArgs(append(args, format...))
+				err := cmd.Execute()
+				if err == nil || stdout.Len() != 0 || requests.Load() != 1 {
+					t.Fatalf("got %d requests, stdout %q, error %v", requests.Load(), stdout.String(), err)
+				}
+				if strings.ContainsAny(err.Error(), "\u202e") || strings.Contains(err.Error(), "untrusted-response-marker") {
+					t.Fatalf("diagnostic included unsafe material: %q", err)
+				}
+			}
+		})
+	}
+}
+
+func TestExactKeyRejectsConfiguredBearerIdentifiers(t *testing.T) {
+	const envToken = "synthetic-env-bearer"
+	const flagToken = "synthetic-explicit-bearer"
+	const opaqueID = "synthetic-opaque+key"
+	for _, verb := range []string{"get", "revoke"} {
+		for _, tc := range []struct {
+			name, env, id string
+			flags         []string
+			reject        bool
+		}{
+			{"environment", " " + envToken + " ", envToken, nil, true},
+			{"explicit override", envToken, flagToken, []string{"--token", flagToken}, true},
+			{"overridden environment", envToken, envToken, []string{"--token", flagToken}, true},
+			{"cleared override", envToken, envToken, []string{"--token="}, true},
+			{"different opaque ID", envToken, opaqueID, []string{"--token", flagToken}, false},
+		} {
+			t.Run(verb+"/"+tc.name, func(t *testing.T) {
+				t.Setenv("ENMAAS_TOKEN", tc.env)
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					if tc.reject {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					method := http.MethodGet
+					if verb == "revoke" {
+						method = http.MethodDelete
+					}
+					if r.Method != method || r.URL.Path != "/v1/api-keys/"+opaqueID ||
+						r.Header.Get("Authorization") != "" {
+						t.Error("unexpected exact-key request")
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"id": opaqueID, "status": "revoked"})
+				}))
+				defer server.Close()
+
+				var stdout, stderr bytes.Buffer
+				cmd := cli.NewRootCommand(&stdout, &stderr)
+				args := []string{"--server", server.URL, "--username", "fixture", "--json"}
+				args = append(args, tc.flags...)
+				cmd.SetArgs(append(args, "keys", verb, tc.id))
+				err := cmd.Execute()
+				if tc.reject {
+					if err == nil || !strings.Contains(err.Error(), "key identifier") ||
+						!strings.Contains(err.Error(), "authentication credential") {
+						t.Error("expected controlled key identifier guidance")
+					}
+					for _, output := range []string{fmt.Sprint(err), stdout.String(), stderr.String()} {
+						if strings.Contains(output, envToken) || strings.Contains(output, flagToken) {
+							t.Error("credential reached diagnostic or output")
+						}
+					}
+					if requests.Load() != 0 || stdout.Len() != 0 {
+						t.Errorf("rejected identifier made %d requests and produced %d stdout bytes", requests.Load(), stdout.Len())
+					}
+					return
+				}
+				if err != nil || requests.Load() != 1 || !strings.Contains(stdout.String(), opaqueID) {
+					t.Fatalf("opaque identifier did not succeed with one request: %v", err)
+				}
+			})
+		}
 	}
 }

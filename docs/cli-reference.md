@@ -174,9 +174,14 @@ enmaas keys config --json
 
 ### enmaas keys get ID
 
-Read one API key's metadata by ID. The identifier must be a single non-empty path segment; separators, whitespace, and encoded characters are rejected before any request.
+Read one API key's metadata by ID. The service must return HTTP 200 and
+metadata for the requested ID. The identifier must be a single non-empty
+path segment. Separators, whitespace and encoded characters are rejected
+before any request.
 
 `keys get` and `keys revoke` reject redirects so metadata verification and revocation stay bound to the exact key endpoint.
+Both commands reject a matching configured bearer in the ID position before
+contacting MaaS.
 
 ```sh
 enmaas keys get 00000000-0000-0000-0000-000000000000
@@ -184,7 +189,12 @@ enmaas keys get 00000000-0000-0000-0000-000000000000
 
 ### enmaas keys revoke ID
 
-Revoke one API key by ID. The identifier must be a single non-empty path segment; separators, whitespace, and encoded characters are rejected before any request.
+Revoke one API key by ID. The service must return HTTP 200 with the requested
+ID and explicit revoked status. If revocation cannot be confirmed, use
+`keys get` for that ID on the same MaaS endpoint with the same authorized
+identity and tenant before retrying. Only the matching ID with explicit
+revoked status confirms revocation on readback. The CLI sends no automatic
+retry or readback.
 
 ```sh
 enmaas keys revoke 00000000-0000-0000-0000-000000000000
@@ -247,6 +257,9 @@ enmaas models list --json
 ### enmaas models public
 
 List the public model catalog served by a standalone EnMaaS gateway (`GET /v1/models`). Point `--server` at the gateway origin. The CLI sends no credential. The response lists the deployment's configured models. Recipient entitlement requires its own policy and inference checks.
+
+The text table escapes non-graphic characters in model IDs and owners.
+JSON retains the values returned by the service.
 
 ```sh
 enmaas --server https://gateway.example.com:8443 models public --json
@@ -380,7 +393,11 @@ enmaas users list --limit 50 --offset 100 --include-inactive
 
 ### enmaas users deactivate ID
 
-Deactivate one partner user by UUID. When the service reports it, the number of revoked keys is included in the output.
+Deactivate one partner user by UUID. Success requires HTTP 200 with the
+matching account ID, explicit `active: false` and no pending revocation.
+When the service reports it, the number of revoked keys is included.
+If the change cannot be confirmed, read back the account and its tracked-key
+state before retrying. The CLI sends no automatic retry or readback.
 
 ```sh
 enmaas users deactivate 00000000-0000-0000-0000-000000000000
@@ -388,7 +405,11 @@ enmaas users deactivate 00000000-0000-0000-0000-000000000000
 
 ### enmaas users reactivate ID
 
-Reactivate one previously deactivated partner user by UUID.
+Reactivate one previously deactivated partner user by UUID. Success requires
+HTTP 200 with the matching account ID, explicit `active: true` and no pending
+revocation. If the change cannot be confirmed, read back the account and its
+tracked-key state before retrying. The CLI sends no automatic retry or
+readback.
 
 ```sh
 enmaas users reactivate 00000000-0000-0000-0000-000000000000
