@@ -282,6 +282,7 @@ func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartn
 }
 
 func (client *Client) LoginWithAPIKey(ctx context.Context, apiKey string) error {
+	client.transport.EnableSameOrigin()
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method:           http.MethodPost,
 		Path:             "/login",

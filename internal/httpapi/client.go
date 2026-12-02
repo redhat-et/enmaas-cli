@@ -45,11 +45,12 @@ func (err APIError) Error() string {
 }
 
 type Client struct {
-	server string
-	token  string
-	client *http.Client
-	mu     sync.RWMutex
-	cookie string
+	server     string
+	token      string
+	client     *http.Client
+	mu         sync.RWMutex
+	cookie     string
+	sameOrigin bool
 }
 
 func New(server, token string, timeout time.Duration) *Client {
@@ -60,10 +61,24 @@ func New(server, token string, timeout time.Duration) *Client {
 	}
 }
 
+func (client *Client) ServerOrigin() string {
+	parsed, err := url.Parse(client.server)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return client.server
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
 func (client *Client) SetCookie(cookie string) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	client.cookie = cookie
+}
+
+func (client *Client) EnableSameOrigin() {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	client.sameOrigin = true
 }
 
 func (client *Client) Do(ctx context.Context, request Request) (Response, error) {
@@ -105,12 +120,17 @@ func (client *Client) Do(ctx context.Context, request Request) (Response, error)
 	}
 	client.mu.RLock()
 	cookie := client.cookie
+	sameOrigin := client.sameOrigin
 	client.mu.RUnlock()
 	if cookie != "" {
 		httpRequest.Header.Set("Cookie", cookie)
 	}
 	for key, value := range request.Headers {
 		httpRequest.Header.Set(key, value)
+	}
+	if sameOrigin {
+		httpRequest.Header.Set("Origin", client.ServerOrigin())
+		httpRequest.Header.Set("Sec-Fetch-Site", "same-origin")
 	}
 
 	httpResponse, err := httpClient.Do(httpRequest)

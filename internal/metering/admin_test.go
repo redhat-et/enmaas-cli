@@ -41,17 +41,30 @@ func TestCreatePartnerUserSendsContract(t *testing.T) {
 }
 
 func TestQuotaPolicyUsesAPIKeySession(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/login":
 			if err := request.ParseForm(); err != nil || request.Form.Get("api_key") != "maas-key" {
 				t.Errorf("login form = %v", request.Form)
+			}
+			if request.Header.Get("Origin") != server.URL {
+				t.Errorf("login Origin = %q, want %q", request.Header.Get("Origin"), server.URL)
+			}
+			if request.Header.Get("Sec-Fetch-Site") != "same-origin" {
+				t.Errorf("login Sec-Fetch-Site = %q, want same-origin", request.Header.Get("Sec-Fetch-Site"))
 			}
 			http.SetCookie(writer, &http.Cookie{Name: "metering_session", Value: "session-value"})
 			writer.WriteHeader(http.StatusFound)
 		case "/api/v1/admin/safety-net":
 			if request.Header.Get("Cookie") != "metering_session=session-value" {
 				t.Errorf("Cookie = %q", request.Header.Get("Cookie"))
+			}
+			if request.Header.Get("Origin") != server.URL {
+				t.Errorf("safety-net Origin = %q, want %q", request.Header.Get("Origin"), server.URL)
+			}
+			if request.Header.Get("Sec-Fetch-Site") != "same-origin" {
+				t.Errorf("safety-net Sec-Fetch-Site = %q, want same-origin", request.Header.Get("Sec-Fetch-Site"))
 			}
 			if request.Method == http.MethodPut {
 				var body map[string]any
