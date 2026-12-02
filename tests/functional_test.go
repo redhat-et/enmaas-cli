@@ -3,11 +3,13 @@
 package tests
 
 import (
-	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,225 +19,260 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestFunctionalCLI(t *testing.T) {
-	binary := environmentOrDefault("ENMAAS_BIN", "../dist/enmaas")
-	dashboard := environmentOrDefault("ENMAAS_FUNCTIONAL_SERVER", dashboardRoute(t))
-	maasServer, stopPortForward := startMaasPortForward(t)
-	defer stopPortForward()
+const (
+	functionalAPIServer = "https://api.claws.bxz4.p1.openshiftapps.com:6443"
+	functionalNamespace = "enmaas-cli-dev"
+	functionalTimeout   = 45 * time.Second
+)
 
-	runJSON := func(t *testing.T, arguments ...string) map[string]any {
-		t.Helper()
-		output := runCLI(t, binary, arguments...)
+type functionalOC func(...string) ([]byte, error)
+
+func TestFunctionalCLI(t *testing.T) {
+	binary := os.Getenv("ENMAAS_BIN")
+	if binary == "" {
+		t.Fatal("set ENMAAS_BIN to the reviewed compiled CLI")
+	}
+	contextName := os.Getenv("ENMAAS_FUNCTIONAL_CONTEXT")
+	dashboard := os.Getenv("ENMAAS_FUNCTIONAL_DASHBOARD")
+	oc := func(arguments ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), functionalTimeout)
+		defer cancel()
+		command := exec.CommandContext(ctx, "oc", arguments...)
+		command.Stderr = io.Discard
+		command.WaitDelay = time.Second
+		return command.Output()
+	}
+	boundOC, err := bindFunctionalTarget(oc, contextName, os.Getenv("ENMAAS_FUNCTIONAL_NAMESPACE"), dashboard, os.Getenv("ENMAAS_FUNCTIONAL_SERVER"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runFunctionalScenarios(t, binary, dashboard, boundOC, contextName, os.Getenv("ENMAAS_FUNCTIONAL_ALLOW_MUTATIONS") == "1")
+}
+
+func bindFunctionalTarget(oc functionalOC, contextName, namespace, dashboard, override string) (functionalOC, error) {
+	if strings.TrimSpace(contextName) == "" || namespace != functionalNamespace {
+		return nil, errors.New("explicit OpenShift context and approved functional namespace required")
+	}
+	endpoint, err := url.Parse(dashboard)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" ||
+		endpoint.Host != endpoint.Hostname() || dashboard != "https://"+endpoint.Host {
+		return nil, errors.New("explicit dashboard HTTPS origin without credentials, port, or path required")
+	}
+	if override != "" && override != dashboard {
+		return nil, errors.New("functional server override must match the approved dashboard origin")
+	}
+	output, err := oc("--context="+contextName, "config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}")
+	if err != nil || strings.TrimSpace(string(output)) != functionalAPIServer {
+		return nil, errors.New("functional context does not resolve to the approved OpenShift API server")
+	}
+	bound := func(arguments ...string) ([]byte, error) {
+		return oc(functionalTargetArgs(contextName, arguments...)...)
+	}
+	output, err = bound("get", "route", "dashboard", "-o", "json")
+	var route struct {
+		Spec struct {
+			Host string
+			TLS  *struct{ Termination string }
+		}
+		Status struct {
+			Ingress []struct {
+				Host       string
+				Conditions []struct{ Type, Status string }
+			}
+		}
+	}
+	if err != nil || json.Unmarshal(output, &route) != nil || route.Spec.Host != endpoint.Host ||
+		route.Spec.TLS == nil || route.Spec.TLS.Termination == "" {
+		return nil, errors.New("verified dashboard route does not match the approved HTTPS destination")
+	}
+	admitted := false
+	for _, ingress := range route.Status.Ingress {
+		for _, condition := range ingress.Conditions {
+			if ingress.Host == endpoint.Host && condition.Type == "Admitted" && condition.Status == "True" {
+				admitted = true
+			}
+		}
+	}
+	if !admitted {
+		return nil, errors.New("approved dashboard host is not admitted by the verified route")
+	}
+	output, err = bound("get", "service", "maas-api", "-o", "jsonpath={.metadata.name}")
+	if err != nil || strings.TrimSpace(string(output)) != "maas-api" {
+		return nil, errors.New("could not verify the MaaS service in the approved namespace")
+	}
+	return bound, nil
+}
+
+func functionalTargetArgs(contextName string, arguments ...string) []string {
+	return append([]string{"--context=" + contextName, "--server=" + functionalAPIServer, "--namespace=" + functionalNamespace}, arguments...)
+}
+
+type functionalCLI func(operation, token string, args ...string) (map[string]any, error)
+
+func newFunctionalCLI(binary string, timeout time.Duration) functionalCLI {
+	return func(operation, token string, arguments ...string) (map[string]any, error) {
+		for _, arg := range arguments {
+			flag, _, _ := strings.Cut(arg, "=")
+			if flag == "--token" || flag == "--key" {
+				return nil, fmt.Errorf("%s: credential arguments are forbidden", operation)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		command := exec.CommandContext(ctx, binary, append([]string{"--json"}, arguments...)...)
+		var credentials map[string]string
+		if token != "" {
+			credentials = map[string]string{"ENMAAS_TOKEN": token}
+		}
+		command.Env = functionalChildEnv(credentials)
+		// Use successful stdout as structured data only. Neither arguments
+		// nor server-controlled stdout or stderr belongs in a diagnostic.
+		command.Stderr = io.Discard
+		command.WaitDelay = time.Second
+		output, err := command.Output()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%s: CLI timed out", operation)
+		}
+		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return nil, fmt.Errorf("%s: CLI exited with status %d", operation, exit.ExitCode())
+			}
+			return nil, fmt.Errorf("%s: could not execute CLI", operation)
+		}
 		var value map[string]any
-		if err := json.Unmarshal(output, &value); err != nil {
-			t.Fatalf("invalid JSON from %v: %v", redactArguments(arguments), err)
+		if json.Unmarshal(output, &value) != nil || value == nil {
+			return nil, fmt.Errorf("%s: expected a JSON object", operation)
+		}
+		return value, nil
+	}
+}
+
+// functionalHealth asserts the verified metering health contract. Every
+// verified PriceTag lineage — the OpenShift main line
+// (redhat-et/pricetag-metering cmd/main.go healthHandler/readyHandler),
+// the published single-server image ce9c6c51, and the source build
+// e4ba826d — answers /health and /ready with HTTP 200 and an empty body,
+// which the CLI reports in JSON mode as {"status":""}. Any other value —
+// including "ok", which no verified deployment returns — fails loudly
+// instead of counting as qualified health, so an unexpected or incomplete
+// backend response cannot produce a misleading PASS.
+func functionalHealth(run functionalCLI, dashboard string) error {
+	for _, command := range []string{"health", "ready"} {
+		value, err := run(command, "", "--server", dashboard, command)
+		if err != nil {
+			return fmt.Errorf("%s: %w", command, err)
+		}
+		// The diagnostic classifies the failure shape without echoing the
+		// response value: the status is server-controlled and must not
+		// appear in test output.
+		status, ok := value["status"].(string)
+		if !ok {
+			return fmt.Errorf("%s did not report a status string; the verified metering health contract is an empty status", command)
+		}
+		if status != "" {
+			return fmt.Errorf("%s reported a non-empty status; the verified metering health contract is an empty status", command)
+		}
+	}
+	return nil
+}
+
+func runFunctionalScenarios(t *testing.T, binary, dashboard string, oc functionalOC, contextName string, allowMutations bool) {
+	run := newFunctionalCLI(binary, functionalTimeout)
+	mustRun := func(t *testing.T, operation, token string, arguments ...string) map[string]any {
+		t.Helper()
+		value, err := run(operation, token, arguments...)
+		if err != nil {
+			t.Fatal(err)
 		}
 		return value
 	}
-
 	t.Run("health and readiness", func(t *testing.T) {
-		for _, command := range []string{"health", "ready"} {
-			output := runCLI(t, binary, "--server", dashboard, command)
-			if !bytes.Contains(output, []byte("ok")) {
-				t.Fatalf("%s output = %q", command, output)
-			}
+		if err := functionalHealth(run, dashboard); err != nil {
+			t.Fatal(err)
 		}
 	})
-
-	userID := uuid.NewString()
-	createPartnerUser(t, dashboard, userID)
-	restartMeteringForPolicySync(t)
-	subjectID := policySubjectID(t, userID)
-
 	t.Run("model catalog contract", func(t *testing.T) {
-		value := runJSON(t, "--json", "--server", dashboard, "--token", secret(t, "metering-partner-api", "model-catalog"), "models", "list")
-		assertContractKeys(t, value, "contracts/model-catalog.json")
+		value := mustRun(t, "models list", functionalSecret(t, oc, "metering-partner-api", "model-catalog"),
+			"--server", dashboard, "models", "list")
+		if err := checkFunctionalContract(value, "contracts/model-catalog.json"); err != nil {
+			t.Fatal(err)
+		}
 	})
-
 	t.Run("usage report contract", func(t *testing.T) {
+		userID := functionalFixtureID(t, "ENMAAS_FUNCTIONAL_USAGE_USER")
 		now := time.Now().UTC().Truncate(time.Second)
-		value := runJSON(t, "--json", "--server", dashboard, "--token", secret(t, "metering-partner-api", "usage-report"),
-			"usage", "report", "--user-id", userID, "--from", now.Add(-24*time.Hour).Format(time.RFC3339), "--to", now.Format(time.RFC3339))
-		assertContractKeys(t, value, "contracts/usage-report.json")
+		value := mustRun(t, "usage report", functionalSecret(t, oc, "metering-partner-api", "usage-report"),
+			"--server", dashboard, "usage", "report", "--user-id", userID,
+			"--from", now.Add(-24*time.Hour).Format(time.RFC3339), "--to", now.Format(time.RFC3339))
+		if err := checkFunctionalContract(value, "contracts/usage-report.json"); err != nil {
+			t.Fatal(err)
+		}
 	})
-
 	t.Run("policy decision contract", func(t *testing.T) {
-		value := runJSON(t, "--json", "--server", dashboard, "--token", secret(t, "metering-internal-auth", "token"),
-			"policy", "decide", "--subject-id", subjectID, "--action", "list")
-		assertContractKeys(t, value, "contracts/policy-decision.json", "modelId")
+		if !allowMutations {
+			t.Skip("policy decisions may write audit records; set ENMAAS_FUNCTIONAL_ALLOW_MUTATIONS=1 after approval")
+		}
+		subjectID := functionalFixtureID(t, "ENMAAS_FUNCTIONAL_POLICY_SUBJECT")
+		value := mustRun(t, "policy decide", functionalSecret(t, oc, "metering-internal-auth", "token"),
+			"--server", dashboard, "policy", "decide", "--subject-id", subjectID, "--action", "list", "--policy-tenant", "default")
+		if err := checkFunctionalContract(value, "contracts/policy-decision.json", "modelId"); err != nil {
+			t.Fatal(err)
+		}
 	})
-
 	t.Run("api key lifecycle", func(t *testing.T) {
-		created := runJSON(t, "--json", "--server", maasServer, "--username", "functional-cli@example.com", "--groups", "GE",
-			"keys", "create", "--name", "functional-cli", "--expires-in", "1h")
-		assertContractKeys(t, created, "contracts/api-key-create.json", "labels")
-
-		key, _ := created["key"].(string)
-		keyID, _ := created["id"].(string)
-		if key == "" || keyID == "" {
-			t.Fatalf("created key response missing key or id: %#v", redactCreatedKey(created))
+		if !allowMutations {
+			t.Skip("key creation requires ENMAAS_FUNCTIONAL_ALLOW_MUTATIONS=1 and operator approval")
 		}
-
-		validated := runJSON(t, "--json", "--server", maasServer, "keys", "validate", "--key", key)
-		if valid, _ := validated["valid"].(bool); !valid {
-			t.Fatalf("new key did not validate: %#v", validated)
+		ctx, cancel := context.WithCancel(context.Background())
+		command := exec.CommandContext(ctx, "oc", functionalTargetArgs(contextName,
+			"port-forward", "--address", "127.0.0.1", "service/maas-api", ":8080")...)
+		forward, err := startFunctionalForward(command, cancel, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
 		}
-
-		callerQuota := runJSON(t, "--json", "--server", dashboard, "--token", key, "quota", "me")
-		assertContractKeys(t, callerQuota, "contracts/user-quota.json", "base_usd", "role_budget_usd", "credit_usd",
-			"budget_source", "base_tokens", "role_token_budget", "token_credit", "token_source", "token_limit",
-			"over_limit_models")
-
-		listed := runJSON(t, "--json", "--server", maasServer, "--username", "functional-cli@example.com", "keys", "list")
-		if !containsKeyID(listed, keyID) {
-			t.Fatalf("created key %s not listed", keyID)
+		t.Cleanup(forward.stop)
+		if _, err := forward.run(run, "forwarded MaaS health", "", "--server", forward.server, "health"); err != nil {
+			t.Fatal(err)
 		}
-
-		fetched := runJSON(t, "--json", "--server", maasServer, "--username", "functional-cli@example.com", "--groups", "GE", "keys", "get", keyID)
-		if fetched["id"] != keyID {
-			t.Fatalf("fetched key ID = %#v, want %s", fetched["id"], keyID)
+		boundRun := func(operation, token string, args ...string) (map[string]any, error) {
+			return forward.run(run, operation, token, args...)
 		}
-
-		revoked := runJSON(t, "--json", "--server", maasServer, "--username", "functional-cli@example.com", "--groups", "GE", "keys", "revoke", keyID)
-		if revoked["status"] != "revoked" {
-			t.Fatalf("revoked key status = %#v", revoked["status"])
-		}
-
-		invalidated := runJSON(t, "--json", "--server", maasServer, "keys", "validate", "--key", key)
-		if valid, _ := invalidated["valid"].(bool); valid {
-			t.Fatalf("revoked key still validates: %#v", invalidated)
+		if err := runFunctionalKeyLifecycle(t, boundRun, forward.server, dashboard, "functional-cli-"+uuid.NewString()); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
 
-func runCLI(t *testing.T, binary string, arguments ...string) []byte {
+func functionalFixtureID(t *testing.T, variable string) string {
 	t.Helper()
-	command := exec.Command(binary, arguments...)
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("run %v: %v\nstderr:\n%s", redactArguments(arguments), err, stderr.String())
+	id, err := uuid.Parse(os.Getenv(variable))
+	if err != nil || id == uuid.Nil {
+		t.Fatalf("set %s to the approved existing synthetic fixture UUID", variable)
 	}
-	return stdout.Bytes()
+	return id.String()
 }
 
-func redactArguments(arguments []string) []string {
-	redacted := make([]string, len(arguments))
-	copy(redacted, arguments)
-	for index := 0; index < len(redacted)-1; index++ {
-		if redacted[index] == "--token" || redacted[index] == "--key" {
-			redacted[index+1] = "[redacted]"
-		}
-	}
-	return redacted
-}
-
-func startMaasPortForward(t *testing.T) (string, func()) {
+func functionalSecret(t *testing.T, oc functionalOC, name, key string) string {
 	t.Helper()
-	command := exec.Command("oc", "-n", "enmaas-cli-dev", "port-forward", "svc/maas-api", "18080:8080")
-	if err := command.Start(); err != nil {
-		t.Fatalf("start maas-api port-forward: %v", err)
-	}
-	server := "http://127.0.0.1:18080"
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		response, err := http.Get(server + "/health")
-		if err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return server, func() { _ = command.Process.Kill(); _, _ = command.Process.Wait() }
-			}
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	_ = command.Process.Kill()
-	_, _ = command.Process.Wait()
-	t.Fatal("maas-api port-forward did not become healthy")
-	return server, func() {}
-}
-
-func dashboardRoute(t *testing.T) string {
-	t.Helper()
-	output, err := exec.Command("oc", "-n", "enmaas-cli-dev", "get", "route", "dashboard", "-o", "jsonpath={.spec.host}").Output()
+	output, err := oc("get", "secret", name, "-o", "jsonpath={.data."+key+"}")
 	if err != nil {
-		t.Fatalf("read dashboard route: %v", err)
-	}
-	return "https://" + string(output)
-}
-
-func secret(t *testing.T, name, key string) string {
-	t.Helper()
-	output, err := exec.Command("oc", "-n", "enmaas-cli-dev", "get", "secret", name, "-o", "jsonpath={.data."+key+"}").Output()
-	if err != nil {
-		t.Fatalf("read secret %s/%s: %v", name, key, err)
+		t.Fatalf("could not read service credential %s/%s", name, key)
 	}
 	decoded, err := base64.StdEncoding.DecodeString(string(output))
-	if err != nil {
-		t.Fatalf("decode secret %s/%s: %v", name, key, err)
+	if err != nil || len(decoded) == 0 {
+		t.Fatalf("service credential %s/%s was missing or invalid", name, key)
 	}
 	return string(decoded)
 }
-
-func createPartnerUser(t *testing.T, server, userID string) {
-	t.Helper()
-	body := fmt.Sprintf(`{"user_id":%q,"tags":{"email":%q,"first_name":"Functional","last_name":"CLI"}}`, userID, userID+"@example.com")
-	request, err := http.NewRequest(http.MethodPost, server+"/api/v1/users", bytes.NewBufferString(body))
-	if err != nil {
-		t.Fatalf("create partner user request: %v", err)
-	}
-	request.Header.Set("Authorization", "Bearer "+secret(t, "metering-user-management-api", "token"))
-	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("create partner user: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusCreated {
-		t.Fatalf("create partner user status = %d", response.StatusCode)
-	}
-}
-
-func restartMeteringForPolicySync(t *testing.T) {
-	t.Helper()
-	commands := [][]string{
-		{"rollout", "restart", "deploy/metering-service"},
-		{"rollout", "status", "deploy/metering-service", "--timeout=5m"},
-	}
-	for _, arguments := range commands {
-		command := exec.Command("oc", append([]string{"-n", "enmaas-cli-dev"}, arguments...)...)
-		var stdout, stderr bytes.Buffer
-		command.Stdout = &stdout
-		command.Stderr = &stderr
-		if err := command.Run(); err != nil {
-			t.Fatalf("run oc %v: %v\nstdout:\n%s\nstderr:\n%s", arguments, err, stdout.String(), stderr.String())
-		}
-	}
-}
-
-func policySubjectID(t *testing.T, userID string) string {
-	t.Helper()
-	query := fmt.Sprintf("select subject_id::text from policy_subjects where principal_type='partner_user' and external_id='%s'", userID)
-	output, err := exec.Command("oc", "-n", "enmaas-cli-dev", "exec", "aigateway-pg-1", "--", "psql", "-U", "postgres", "-d", "aigateway", "-Atc", query).Output()
-	if err != nil {
-		t.Fatalf("read policy subject for %s: %v", userID, err)
-	}
-	subjectID := strings.TrimSpace(string(output))
-	if subjectID == "" {
-		t.Fatalf("partner user %s has no policy subject", userID)
-	}
-	return subjectID
-}
-
-func assertContractKeys(t *testing.T, actual map[string]any, fixture string, optionalKeys ...string) {
-	t.Helper()
+func checkFunctionalContract(actual map[string]any, fixture string, optionalKeys ...string) error {
 	fixtureBytes, err := os.ReadFile(fixture)
 	if err != nil {
-		t.Fatalf("read contract fixture: %v", err)
+		return fmt.Errorf("read contract fixture: %w", err)
 	}
 	var expected map[string]any
 	if err := json.Unmarshal(fixtureBytes, &expected); err != nil {
-		t.Fatalf("decode contract fixture: %v", err)
+		return fmt.Errorf("decode contract fixture: %w", err)
 	}
 	optional := make(map[string]bool, len(optionalKeys))
 	for _, key := range optionalKeys {
@@ -243,43 +280,14 @@ func assertContractKeys(t *testing.T, actual map[string]any, fixture string, opt
 	}
 	for _, key := range topLevelKeys(actual) {
 		if _, ok := expected[key]; !ok && !optional[key] {
-			t.Errorf("live contract includes unexpected key %q", key)
+			return fmt.Errorf("%s: live response contains an unexpected contract field", fixture)
 		}
 	}
 	for _, key := range topLevelKeys(expected) {
 		_, present := actual[key]
 		if !present && !optional[key] {
-			t.Errorf("live contract is missing required key %q", key)
+			return fmt.Errorf("%s: live response is missing required key %q", fixture, key)
 		}
 	}
-}
-
-func containsKeyID(value map[string]any, keyID string) bool {
-	data, _ := value["data"].([]any)
-	for _, item := range data {
-		key, _ := item.(map[string]any)
-		if key["id"] == keyID {
-			return true
-		}
-	}
-	return false
-}
-
-func redactCreatedKey(value map[string]any) map[string]any {
-	redacted := make(map[string]any, len(value))
-	for key, item := range value {
-		if key == "key" {
-			redacted[key] = "<redacted>"
-		} else {
-			redacted[key] = item
-		}
-	}
-	return redacted
-}
-
-func environmentOrDefault(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
-		return value
-	}
-	return fallback
+	return nil
 }
