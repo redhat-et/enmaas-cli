@@ -66,6 +66,33 @@ binaries and wrong versions fail before tests run. The selector builds a
 temporary binary only when neither input is set. Record the candidate SHA,
 toolchain, test counts and explicit skips separately.
 
+## Opt-in EnMaaS kind smoke
+
+Run the **CI** workflow manually with `integration_smoke` enabled to test
+the exact Linux AMD64 candidate against a temporary kind deployment. The
+job installs the pinned EnMaaS chart and bundled PostgreSQL, runs the Helm
+connection test, and uses a loopback-only forward for CLI `health` and
+`ready`. The smoke checks the candidate against the digest from the build
+manifest and verifies each running container against its AMD64 image pin.
+Before loading the synthetic provider settings, it checks TCP/443 egress
+from a disposable pod to a private fixture. The fixture must respond before
+filtering, the reject counter for that pod and destination on TCP/443 must
+increase during the blocked connection, and the fixture must still respond
+from the node.
+
+The final workflow step removes the owned cluster, Docker network and
+private workspace, and writes the local GitHub Actions job summary. Hosted
+acceptance requires a visible cleanup receipt on the GitHub Actions run
+summary. A forcibly terminated runner can prevent that step from running.
+Without the visible receipt, treat removal as unverified.
+
+The input defaults to false. Ordinary PR and push checks keep their existing
+scope. Use the approved OpenShift runbook for platform qualification.
+
+Run `python3 scripts/ci/test-enmaas-kind-smoke.py` with Bash and jq for the
+offline failure checks. These fixtures exercise the script without creating
+a cluster. The packet-filter check runs inside the opted-in AMD64 job.
+
 ## Live verification boundaries
 
 Use live tests only for an approved target and approved synthetic identities.

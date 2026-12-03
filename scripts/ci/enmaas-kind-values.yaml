@@ -1,0 +1,39 @@
+securityContextMode: kubernetes
+
+routes:
+  enabled: false
+
+nodeSelector:
+  kubernetes.io/arch: amd64
+
+praxis:
+  replicaCount: 1
+maasApi:
+  replicaCount: 1
+postgresql:
+  persistence:
+    size: 2Gi
+
+providers:
+  openai:
+    # Keep the gateway listener enabled with a placeholder and no live API key.
+    enabled: true
+    host: example.com
+    tls:
+      enabled: true
+      sni: example.com
+    existingSecret: enmaas-smoke-provider
+    models:
+      - name: enmaas-smoke
+        ownedBy: synthetic
+  anthropic:
+    enabled: false
+  vertex:
+    enabled: false
+  custom: []
+
+networkPolicy:
+  enabled: true
+  # TEST-NET-1. Only the reserved range is permitted on the provider port.
+  upstreamProviderCidrs:
+    - 192.0.2.0/24
