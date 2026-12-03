@@ -436,12 +436,28 @@ func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartn
 // without being counted — and is reported for reconciliation.
 func (client *Client) CreatePartnerUserKey(ctx context.Context, userID string, request CreatePartnerUserKeyRequest, configuredBearers ...string) (PartnerUserKey, error) {
 	owner := strings.TrimSpace(userID)
+	// A diagnostic must not disclose credential material through any
+	// rendered representation of a request value. The raw user identifier,
+	// its URL-escaped request-path form, the requested key name and its
+	// quoted form are each checked, because escaping and quoting can create
+	// an overlap the raw value alone does not have, and a rendered raw
+	// value lets an observer derive its escaped or quoted form. A value is
+	// omitted when any of its representations overlaps a credential; the
+	// key names sent to PriceTag are unchanged.
+	identifierSafe := !client.transport.CredentialsOverlapIdentifier(userID, configuredBearers...) &&
+		!client.transport.CredentialsOverlapIdentifier(url.PathEscape(userID), configuredBearers...)
+	nameSafe := !client.transport.CredentialsOverlapIdentifier(request.Name, configuredBearers...) &&
+		!client.transport.CredentialsOverlapIdentifier(strconv.Quote(request.Name), configuredBearers...)
 	unconfirmed := func(cause error) (PartnerUserKey, error) {
+		subject := "partner key creation"
+		if strings.TrimSpace(request.Name) != "" && nameSafe {
+			subject = fmt.Sprintf("partner key creation of key %q", request.Name)
+		}
 		account := "the created user"
-		if owner != "" && !client.transport.CredentialsOverlapIdentifier(userID, configuredBearers...) {
+		if owner != "" && identifierSafe {
 			account += " " + owner
 		}
-		return PartnerUserKey{}, fmt.Errorf("partner key creation could not be confirmed: %w. The key may have been created. Reconcile %s and its keys before retrying.", cause, account)
+		return PartnerUserKey{}, fmt.Errorf("%s could not be confirmed: %w. The key may have been created. Reconcile %s and its keys before retrying.", subject, cause, account)
 	}
 
 	response, err := client.transport.Do(ctx, httpapi.Request{
@@ -455,11 +471,13 @@ func (client *Client) CreatePartnerUserKey(ctx context.Context, userID string, r
 		// The failure is reduced to a controlled classification: the HTTP
 		// method, path and status of an API error, or a safely categorized
 		// transport failure. Response bodies are omitted because they can
-		// carry one-time key material. The request path embeds the user
-		// identifier, so a credential-overlapping identifier is withheld
-		// from the diagnostic in its escaped path form as well.
+		// carry one-time key material. The classified path is withheld —
+		// leaving the status — whenever the rendered path, or any
+		// representation of the user identifier it embeds, overlaps a
+		// configured credential.
 		var apiError httpapi.APIError
-		if errors.As(err, &apiError) && client.transport.CredentialsOverlapIdentifier(userID, configuredBearers...) {
+		if errors.As(err, &apiError) && (!identifierSafe ||
+			client.transport.CredentialsOverlapIdentifier(apiError.Path, configuredBearers...)) {
 			return unconfirmed(fmt.Errorf("HTTP %d", apiError.StatusCode))
 		}
 		return unconfirmed(errors.New(mutationFailureDetail(err)))
@@ -478,7 +496,7 @@ func (client *Client) CreatePartnerUserKey(ctx context.Context, userID string, r
 		return unconfirmed(errors.New("response did not include the one-time key value"))
 	}
 	if key.Name != strings.TrimSpace(request.Name) {
-		return unconfirmed(fmt.Errorf("response did not confirm the requested key name %q", request.Name))
+		return unconfirmed(errors.New("response did not confirm the requested key name"))
 	}
 	if key.Status != "active" {
 		return unconfirmed(errors.New("response did not confirm an active key"))

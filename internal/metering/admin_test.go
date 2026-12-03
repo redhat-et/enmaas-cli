@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -545,22 +546,68 @@ func TestCreatePartnerUserKeyRejectsUnconfirmedResponses(t *testing.T) {
 
 // TestCreatePartnerUserKeyGuardsCredentialOverlappingIdentifier verifies
 // that a user identifier overlapping a configured credential is withheld
-// from reconciliation guidance in both its raw and request-path form.
+// from reconciliation guidance and from the classified request path in
+// every rendered representation. The identifier's URL-escaped form differs
+// from its raw value, so a credential matching only the escaped path form
+// is also covered.
 func TestCreatePartnerUserKeyGuardsCredentialOverlappingIdentifier(t *testing.T) {
-	const bearer = "synthetic-partner-bearer"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "synthetic-one-time-key-marker", http.StatusBadGateway)
-	}))
-	defer server.Close()
-	client := metering.New(httpapi.New(server.URL, bearer, time.Second))
-	_, err := client.CreatePartnerUserKey(context.Background(), bearer, metering.CreatePartnerUserKeyRequest{Name: "bulk-key"})
-	if err == nil {
-		t.Fatal("gateway failure reported success")
+	const userID = "fixture/name" // escaped form "fixture%2Fname" differs from the raw value
+	for _, tc := range []struct {
+		name, bearer string
+	}{
+		{"raw overlap", userID},
+		{"escaped overlap", url.PathEscape(userID)},
+		{"unrelated bearer", "fixture-unrelated-bearer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "fixture one-time value", http.StatusBadGateway)
+			}))
+			defer server.Close()
+			client := metering.New(httpapi.New(server.URL, tc.bearer, time.Second))
+			_, err := client.CreatePartnerUserKey(context.Background(), userID, metering.CreatePartnerUserKeyRequest{Name: "bulk-key"})
+			if err == nil || !strings.Contains(err.Error(), "502") {
+				t.Fatalf("expected a controlled HTTP 502 diagnostic: %v", err)
+			}
+			if strings.Contains(err.Error(), "fixture one-time value") || strings.Contains(err.Error(), tc.bearer) {
+				t.Error("diagnostic exposed synthetic credential material")
+			}
+		})
 	}
-	if !strings.Contains(err.Error(), "502") {
-		t.Errorf("diagnostic lacked the failure status: %v", err)
-	}
-	if strings.Contains(err.Error(), bearer) {
-		t.Error("credential-overlapping identifier reached the diagnostic")
+}
+
+// TestCreatePartnerUserKeyGuardsCredentialOverlappingKeyName verifies that
+// a requested key name overlapping any relevant credential — the transport
+// bearer, a configured bearer, or only the quoted rendering of the name —
+// is withheld from reconciliation guidance, while a safe name is preserved
+// as the operator's reconciliation handle.
+func TestCreatePartnerUserKeyGuardsCredentialOverlappingKeyName(t *testing.T) {
+	for _, tc := range []struct {
+		name, requestName, bearer, configured string
+	}{
+		{"transport bearer overlap", "synthetic-active-bearer-fixture-key", "synthetic-active-bearer-fixture", ""},
+		{"configured bearer overlap", "synthetic-configured-bearer-fixture-key", "synthetic-active-bearer-fixture", "synthetic-configured-bearer-fixture"},
+		{"quoted overlap", `synthetic\formatted-key`, `synthetic\\formatted-key`, ""},
+		{"safe name preserved", "ordinary-key", "synthetic-active-bearer-fixture", "synthetic-configured-bearer-fixture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "fixture one-time value", http.StatusBadGateway)
+			}))
+			defer server.Close()
+			client := metering.New(httpapi.New(server.URL, tc.bearer, time.Second))
+			_, err := client.CreatePartnerUserKey(context.Background(), "user-id", metering.CreatePartnerUserKeyRequest{Name: tc.requestName}, tc.configured)
+			if err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
+				t.Fatalf("expected an unconfirmed key creation diagnostic: %v", err)
+			}
+			for _, secret := range []string{tc.bearer, tc.configured, "fixture one-time value"} {
+				if secret != "" && strings.Contains(err.Error(), secret) {
+					t.Errorf("diagnostic exposed synthetic credential material %q: %v", secret, err)
+				}
+			}
+			if tc.name == "safe name preserved" && !strings.Contains(err.Error(), `"ordinary-key"`) {
+				t.Errorf("diagnostic omitted the safe reconciliation key name: %v", err)
+			}
+		})
 	}
 }

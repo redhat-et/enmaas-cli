@@ -1591,6 +1591,114 @@ func TestUsersBulkCreateRejectsUnconfirmedKeyResponses(t *testing.T) {
 	}
 }
 
+// TestUsersBulkCreateGuardsKeyNamesInDiagnostics holds the bulk key
+// diagnostics to the credential-safety contract: a generated key name —
+// built from --key-name-prefix — that overlaps the effective bearer, the
+// configured ENMAAS_TOKEN bearer, or only the quoted rendering of the
+// name must be withheld from failure diagnostics, while a safe name is
+// preserved as the operator's reconciliation handle. Confirmed counts
+// stay accurate in every failure diagnostic.
+func TestUsersBulkCreateGuardsKeyNamesInDiagnostics(t *testing.T) {
+	const effectiveBearer = "synthetic-active-bearer-fixture"
+	const configuredBearer = "synthetic-configured-bearer-fixture"
+	const oneTimeKey = "synthetic-new-api-key-fixture"
+	for _, tc := range []struct {
+		name, prefix, outcome string
+	}{
+		{"effective bearer name overlap", effectiveBearer, "gateway"},
+		{"configured bearer name overlap on name mismatch", configuredBearer, "name"},
+		{"quoted name overlap", `synthetic\formatted-bearer-fixture`, "gateway"},
+		{"safe name preserved", "ordinary-name", "gateway"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bearer := effectiveBearer
+			if tc.name == "quoted name overlap" {
+				bearer = `synthetic\\formatted-bearer-fixture`
+			}
+			t.Setenv("ENMAAS_TOKEN", configuredBearer)
+			var mu sync.Mutex
+			var accounts, keys int
+			emails := map[string]string{}
+			requestedNames := []string{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+bearer {
+					t.Error("unexpected method or authorization")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.URL.Path == "/api/v1/users" {
+					var request struct {
+						ID   string            `json:"user_id"`
+						Tags map[string]string `json:"tags"`
+					}
+					if json.NewDecoder(r.Body).Decode(&request) != nil || request.ID == "" || request.Tags["email"] == "" {
+						t.Error("invalid account request")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					accounts++
+					emails[request.ID] = request.Tags["email"]
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"user_id": request.ID, "active": true})
+					return
+				}
+				id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/keys")
+				email, ok := emails[id]
+				var request struct {
+					Name string `json:"name"`
+				}
+				if !ok || !strings.HasSuffix(r.URL.Path, "/keys") || json.NewDecoder(r.Body).Decode(&request) != nil {
+					t.Error("unexpected key request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				keys++
+				name := request.Name
+				requestedNames = append(requestedNames, name)
+				if keys == 2 {
+					switch tc.outcome {
+					case "gateway":
+						http.Error(w, oneTimeKey, http.StatusBadGateway)
+						return
+					case "name":
+						name = "different-name"
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": "key-" + strconv.Itoa(keys), "key": oneTimeKey, "name": name, "username": email, "status": "active"})
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			cmd := cli.NewRootCommand(&stdout, &stderr)
+			cmd.SetArgs([]string{"--server", server.URL, "--token", bearer, "--json", "users", "bulk-create", "--count", "3", "--create-keys", "--email-prefix", "Team", "--key-name-prefix", tc.prefix, "--maas-server", server.URL + "/direct"})
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("second mint should remain unconfirmed")
+			}
+			diagnostic := err.Error() + stderr.String() + stdout.String()
+			for _, secret := range []string{oneTimeKey, bearer, configuredBearer} {
+				if strings.Contains(diagnostic, secret) {
+					t.Errorf("diagnostic exposed synthetic credential material %q", secret)
+				}
+			}
+			if !strings.Contains(diagnostic, "created_users=2 created_keys=1") || stdout.Len() != 0 {
+				t.Errorf("expected two confirmed accounts, one confirmed key, and no success result: %v", err)
+			}
+			if tc.name == "safe name preserved" {
+				if len(requestedNames) != 2 || !strings.Contains(diagnostic, `"`+requestedNames[1]+`"`) {
+					t.Errorf("diagnostic omitted the safe reconciliation key name %v: %v", requestedNames, err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if accounts != 2 || keys != 2 {
+				t.Errorf("expected two account and two key requests, got %d and %d", accounts, keys)
+			}
+		})
+	}
+}
+
 func TestUsersBulkCreateWithoutKeys(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
