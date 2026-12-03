@@ -1,6 +1,6 @@
 # EnMaaS CLI capability matrix
 
-This matrix covers all 23 operational commands on the Praxis branch. It
+This matrix covers all 26 operational commands, including the standalone registry. It
 separates historical live results from draft release profiles. See the [CLI reference](cli-reference.md)
 for endpoint and credential requirements and the [testing guide](testing.md)
 for offline acceptance.
@@ -61,6 +61,56 @@ live and source evidence.
 | 21 | `quota get` | LV (incl. 5.3C administrator success) | UQ | SV+UQ | LV | LV | SV+UQ |
 | 22 | `quota set` | SV+UQ | UQ | SV+UQ | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token |
 | 23 | `models gateway` | UQ | UQ | UQ | UQ | UQ | UQ |
+
+## Standalone registry qualification
+
+The three registry commands bring the operational total to 26. The completed
+RHEL evaluation used the repaired candidate profile at Mini `fad55f5`. This
+result is separate from the six historical profiles above, which were not
+retested with the new registry. It establishes the tested evaluation scope;
+it does not establish production readiness or OpenShift qualification.
+
+| # | Command | Repaired RHEL evaluation candidate | Offline coverage |
+|---|---|---|---|
+| 24 | `models register` | **LV** — compiled CLI registration succeeded through the real registry, authenticated GPU backend probe and gateway activation. | OF |
+| 25 | `models registered` | **LV** — fresh compiled CLI returned the exact empty registry catalog before registration. | OF |
+| 26 | `models unregister` | **LV** — compiled CLI removal succeeded in the CLI/UI lifecycle using a slash-containing model ID. | OF |
+
+These results were reported by the live qualification operator on 2026-12-02.
+The registry was reached through an SSH tunnel to its RHEL loopback listener
+on port 18088 using the separate root operator bearer. Independent registry
+checks returned 401 for anonymous and invalid authentication, 200 for the
+valid operator, and 403 for a foreign Origin.
+
+The completed evidence covers:
+
+- CLI registration and removal, UI re-addition, update and removal, and CLI
+  re-addition, all using a slash-containing model ID. Registrations persisted
+  across a registry restart.
+- All 20 gateway checks: ordinary-key Chat, streaming and Responses answers
+  with usage; authentication failures with 401; unknown-alias and header
+  denials; Messages denial for the OpenAI-only backend; and preservation of
+  both existing mock backends. Direct GPU Chat and Responses usage and
+  invalid-backend-key rejection with 401 also passed.
+- Immutable GPU ledger cost evidence agreeing with the actual quota API.
+- Rejection of an unserved upstream model without configuration changes.
+- Injected activation failure restoring the real configuration files, their
+  permissions and the previous price, with no pending transactions.
+
+The live served model was `qwen3.8-27b-int4`, registered under the public ID
+`local/qwen3.8-27b-int4`. The results apply to this repaired evaluation
+candidate and the tested lifecycle and failure paths. They do not extend to
+other deployment profiles, production qualification or OpenShift.
+
+The verified contract uses HTTP backend origins at allowlisted RFC1918 IPv4
+addresses and ports, preconfigured credential aliases matching
+`^[a-z][a-z0-9_-]{0,31}$`, and prices from 0 through 999999.9999 with at most
+four decimal places. The input rate is flat across all input, including cache.
+Use `--timeout 3m` for registration and removal. The CLI sends exactly eight
+definition fields and resolves neither backend secrets nor cache price fields.
+See [registry command reference](cli-reference.md#enmaas-models-register).
+No live result is claimed for the client's optional HTTPS registry transport;
+its custom-CA behavior has offline coverage.
 
 ## How to use the recorded evidence
 

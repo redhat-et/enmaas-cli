@@ -1,0 +1,29 @@
+Register a model through the standalone registry using a root operator bearer token. The credential is a preconfigured server-side alias; the CLI never contacts the upstream endpoint. Use --server http://127.0.0.1:18088 through an SSH tunnel, or an HTTPS registry origin.
+
+Usage:
+  enmaas models register ID [flags]
+
+Examples:
+  enmaas --server http://127.0.0.1:18088 --timeout 3m models register qwen --upstream-model Qwen/Qwen3 --endpoint http://10.0.0.4:8000 --credential qwen --input-usd-per-million 0 --output-usd-per-million 0
+
+Flags:
+      --context int                    context token limit, at most 262144 and greater than output (default 32768)
+      --credential string              server-side alias matching [a-z][a-z0-9_-]{0,31}, never a key or file path (required)
+      --endpoint string                upstream origin; registry requires allowlisted private IPv4 over HTTP (required)
+  -h, --help                           help for register
+      --input-usd-per-million float    input price per million tokens, 0..999999.9999, at most 4 decimal places (required)
+      --output int                     positive output token limit, less than context (default 8192)
+      --output-usd-per-million float   output price per million tokens, 0..999999.9999, at most 4 decimal places (required)
+      --upstream-model string          upstream model name (required)
+
+Global Flags:
+      --ca-file string     PEM file of certificate authorities that supplement system trust
+      --color string       when to emit ANSI color: auto, always, or never (default "auto")
+      --groups strings     caller groups sent as X-MaaS-Group
+      --json               output stable JSON
+      --origin string      public management origin sent as the Origin header on session-authenticated requests
+      --server string      EnMaaS API server URL (default "http://localhost:8080")
+      --tenant string      tenant sent as X-MaaS-Tenant
+      --timeout duration   API request timeout (default 30s)
+      --token string       EnMaaS API bearer token
+      --username string    trusted caller identity sent as X-MaaS-Username

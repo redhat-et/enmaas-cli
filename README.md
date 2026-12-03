@@ -70,7 +70,30 @@ Use [models gateway](docs/cli-reference.md#enmaas-models-gateway) with an
 approved HTTPS origin and a recipient key file to read the authenticated
 Praxis catalog.
 
-Use the [CLI reference](docs/cli-reference.md) for all 23 commands, credential
+Use [models register, registered and unregister](docs/cli-reference.md#enmaas-models-register)
+for standalone model registration. Load the separate root operator bearer into
+`ENMAAS_TOKEN` and forward the registry's loopback port over SSH. Ordinary
+inference keys do not grant registry access. For example, with the tunnel open:
+
+```sh
+enmaas --server http://127.0.0.1:18088 --timeout 3m models register local/qwen3.8-27b-int4 \
+  --upstream-model qwen3.8-27b-int4 --endpoint http://10.0.0.4:8000 \
+  --credential qwen --input-usd-per-million 0.10 --output-usd-per-million 0.30
+enmaas --server http://127.0.0.1:18088 models registered --json
+```
+
+`--credential` names a preconfigured server-side alias. The current registry
+accepts allowlisted private IPv4 backend origins over HTTP. Both prices are
+required, allow zero, and have a maximum of 999999.9999 with four decimal
+places; the input rate includes cached input. The repaired RHEL evaluation
+candidate at Mini `fad55f5` passed the CLI/UI registration lifecycle, gateway
+inference and usage checks, ledger/quota agreement, restart persistence and
+activation rollback checks. These results cover the tested evaluation profile;
+they do not establish production readiness or OpenShift qualification. See the
+[capability matrix](docs/capability-matrix.md#standalone-registry-qualification)
+for the verified scope.
+
+Use the [CLI reference](docs/cli-reference.md) for all 26 commands, credential
 selection, flags, environment variables and custom CA setup. See the
 [onboarding runbook](docs/onboarding.md) for managed user provisioning,
 credential delivery and recovery.

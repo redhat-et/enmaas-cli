@@ -33,6 +33,7 @@ endpoint and the credential for the operation.
 | `models list` | PriceTag model-catalog bearer. |
 | `models public` | Standalone gateway origin exposing the public catalog. The CLI sends no credential. |
 | `models gateway` | Explicit HTTPS Praxis gateway origin. The CLI sends only the recipient inference key supplied through `--key-file`. |
+| `models register/registered/unregister` | Standalone registry origin and root operator bearer via `--token` or `ENMAAS_TOKEN`, separate from ordinary inference keys. Use an SSH tunnel to `http://127.0.0.1:18088`. |
 | `policy decide` | PriceTag internal policy bearer. The decision may write an audit record. |
 | `users create/list/bulk-create/deactivate/reactivate` | PriceTag partner user-management bearer. |
 | `users provision` | PriceTag management operator bearer. Route registration and access depend on the deployment. |
@@ -281,6 +282,60 @@ enmaas models gateway --server https://gateway.example.com --key-file recipient.
 Use `--ca-file` to supplement system trust when the gateway uses a private CA. The command verifies the server certificate and hostname and refuses redirects. It rejects `--token`, ignores `ENMAAS_TOKEN`, and sends the recipient key as the only credential. It rejects Go HTTP/2 debug tracing before processing the key file. It reports HTTP status when available and bounds response reads to 1 MiB.
 
 A catalog can be empty. The list shows advertised models, and actual inference authorization depends on the gateway's policy and quota. Use `models public` for an anonymous Mini catalog and `models list` for the PriceTag catalog. This command has offline fixture coverage. See the [capability matrix](capability-matrix.md) for release-profile verification.
+
+### enmaas models register
+
+Register an upstream model through the standalone registry with authenticated `POST /api/v1/models`. Load the root operator bearer into `ENMAAS_TOKEN` through your approved credential tooling, or supply the existing global `--token` option. This credential is separate from an ordinary inference key. Only root operators may manage registrations; ordinary keys do not grant registry access.
+
+The registry listens on loopback port 18088. Forward it over SSH, then select the local tunnel with `--server`. For example, in a separate terminal:
+
+```sh
+ssh -N -L 127.0.0.1:18088:127.0.0.1:18088 operator@registry.example.com
+```
+
+Register with a three-minute timeout for backend probing and gateway activation:
+
+```sh
+enmaas --server http://127.0.0.1:18088 --timeout 3m models register local/qwen3.8-27b-int4 \
+  --upstream-model qwen3.8-27b-int4 --endpoint http://10.0.0.4:8000 \
+  --credential qwen --input-usd-per-million 0.10 --output-usd-per-million 0.30 --json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--upstream-model` | Required upstream model name, with the same syntax and 200-character limit as the public model ID. |
+| `--endpoint` | Required upstream origin. The current registry accepts only HTTP origins at allowlisted RFC1918 IPv4 addresses and ports, without credentials, paths, queries or fragments. TLS and DNS backend origins are unsupported in this version. |
+| `--context` | Context tokens, default 32768, at most 262144 and strictly greater than output. |
+| `--output` | Positive output tokens, default 8192, strictly less than context. |
+| `--credential` | Required preconfigured server-side alias matching `^[a-z][a-z0-9_-]{0,31}$`, for example `qwen`. Never supply a key value or file path. |
+| `--input-usd-per-million` | Required flat USD input rate per million tokens, including cached input. Finite, 0 through 999999.9999 inclusive, at most four decimal places; explicit zero allowed. |
+| `--output-usd-per-million` | Required USD output rate per million tokens. Same bounds and precision as the input rate; explicit zero allowed. |
+
+Public IDs and upstream model names match `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$`; slashes and colons are supported. Definitions contain exactly eight fields: `id`, `model`, `endpoint`, `context`, `output`, `credential`, `input_usd_per_million`, and `output_usd_per_million`. No upstream secret material or cache-specific price fields are sent by the CLI. The server resolves the credential alias and applies its pricing configuration.
+
+Successful JSON output is `{"status":"registered","model":<definition>}`. The CLI requires the receipt to match the entire submitted definition. The server probes the backend and activates the gateway configuration. The CLI contacts only the registry; endpoint validation in the CLI accepts ordinary HTTP(S) origins, while the server enforces the stricter backend policy above.
+
+Registry server URLs must be origins without user info, paths, queries or fragments. Plaintext requires literal `127.0.0.1`; `localhost`, IPv6 loopback and remote HTTP server URLs are rejected. The client also supports HTTPS registry origins with the global CA and timeout options; the current registry is deployed through the HTTP loopback tunnel. The global default server remains `http://localhost:8080`, so select the registry explicitly with `--server` or `ENMAAS_SERVER`.
+
+All registry commands refuse redirects, reject Go HTTP/2 debug tracing, bound responses to 1 MiB, and suppress untrusted error payloads. Mutations are not retried. Missing or malformed confirmation is reported as an unconfirmed mutation: reconcile with `models registered` before retrying. See the [capability matrix](capability-matrix.md#standalone-registry-qualification) for the live evidence scope.
+
+The repaired RHEL evaluation candidate at Mini `fad55f5` passed the CLI/UI model lifecycle, all 20 gateway checks, ledger/quota agreement, restart persistence, unserved-model rejection without changes, and activation rollback restoring files, permissions and the previous price without pending transactions. This is evidence for the tested evaluation candidate, not production readiness or OpenShift qualification. The example uses the tested upstream name and public ID with illustrative private addressing and rates; replace them with your approved backend origin and prices.
+
+### enmaas models registered
+
+Read complete standalone registry definitions with authenticated `GET /api/v1/models`. Requires the root operator bearer and registry URL rules above. JSON output is `{"models":[<definition>,...]}`; an empty array is valid. Text output includes all eight definition fields, including the credential alias.
+
+```sh
+enmaas --server http://127.0.0.1:18088 models registered --json
+```
+
+### enmaas models unregister
+
+Remove a standalone registration with authenticated `DELETE /api/v1/models/{escaped-id}`. Requires the root operator bearer and registry URL rules above. The CLI escapes the ID as one path segment and requires a matching `{"status":"removed","id":"..."}` receipt before success output. Use a three-minute timeout for configuration changes, and reconcile with `models registered` if confirmation fails.
+
+```sh
+enmaas --server http://127.0.0.1:18088 --timeout 3m models unregister local/qwen3.8-27b-int4 --json
+```
 
 ### enmaas policy
 

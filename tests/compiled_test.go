@@ -89,6 +89,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestCompiledCLI(t *testing.T) {
+	t.Run("registry tracing guard", testCompiledRegistryTracingGuard)
+	t.Run("registry lifecycle", func(t *testing.T) { testRegistryLifecycle(t, compiledBinary) })
 	t.Run("key validation contract", testCompiledKeyValidation)
 	t.Run("version", func(t *testing.T) {
 		output := runCompiledCLI(t, "--version")
@@ -360,6 +362,22 @@ func testCompiledKeyValidation(t *testing.T) {
 				}
 			} else if err != nil || !strings.Contains(string(output), tc.output) {
 				t.Fatal("explicit validity was not preserved in CLI JSON")
+			}
+		})
+	}
+}
+
+func testCompiledRegistryTracingGuard(t *testing.T) {
+	for _, action := range []string{"register", "registered", "unregister"} {
+		t.Run(action, func(t *testing.T) {
+			command := exec.Command(compiledBinary, "--token", "synthetic-registry-secret", "models", action)
+			command.Env = append(podmanChildEnv(nil), "GODEBUG=http2debug=2")
+			var out, errout bytes.Buffer
+			command.Stdout = &out
+			command.Stderr = &errout
+			err := command.Run()
+			if err == nil || out.Len() != 0 || !strings.Contains(errout.String(), "registry refuses HTTP/2 debug tracing") || strings.Contains(errout.String(), "synthetic-registry-secret") {
+				t.Fatal("registry tracing guard did not reject safely")
 			}
 		})
 	}
