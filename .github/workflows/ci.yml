@@ -7,6 +7,11 @@ on:
       - main
       - 'candidate-ci/**'
   workflow_dispatch:
+    inputs:
+      integration_smoke:
+        description: Run the credential-free EnMaaS kind smoke test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +24,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.integration_smoke && 45 || 15 }}
     env:
       # The candidate compiler is pinned explicitly; go.mod keeps the lower
       # source-compatibility minimum. GOTOOLCHAIN=local prevents any silent
@@ -158,16 +163,60 @@ jobs:
           # harness prints the actual candidate version and the deliberately
           # incorrect expected version; any other failure is unrelated and
           # must fail this check.
-          grep -q 'ENMAAS_BIN reports' /tmp/candidate-negative.log \
-            && grep -q "enmaas version ${CANDIDATE_VERSION}" /tmp/candidate-negative.log \
-            && grep -q 'want exactly "enmaas version 0.1.0' /tmp/candidate-negative.log \
-            || { echo "FAILED: the command failed for an unrelated reason"; cat /tmp/candidate-negative.log; exit 1; }
+          if ! grep -q 'ENMAAS_BIN reports' /tmp/candidate-negative.log \
+            || ! grep -q "enmaas version ${CANDIDATE_VERSION}" /tmp/candidate-negative.log \
+            || ! grep -q 'want exactly "enmaas version 0.1.0' /tmp/candidate-negative.log; then
+            echo "FAILED: the command failed for an unrelated reason"
+            cat /tmp/candidate-negative.log
+            exit 1
+          fi
           echo "Negative check passed: incorrect expected version rejected with the version-mismatch diagnostic"
           sed -n '1,3p' /tmp/candidate-negative.log
 
       - name: Confirm tested binary still matches the manifest
+        id: verified-candidates
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
-        run: make verify-candidates VERSION="$CANDIDATE_VERSION"
+        env:
+          INTEGRATION_SMOKE: ${{ github.event_name == 'workflow_dispatch' && inputs.integration_smoke }}
+        run: |
+          make verify-candidates VERSION="$CANDIDATE_VERSION"
+          if [[ "$INTEGRATION_SMOKE" == true ]]; then
+            digest="$(awk -v name="enmaas_${CANDIDATE_VERSION}_linux_amd64" '$2 == name {print $1}' dist/SHA256SUMS)"
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            printf 'amd64_digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Allocate private integration smoke workspace
+        id: smoke-workspace
+        if: github.event_name == 'workflow_dispatch' && inputs.integration_smoke
+        run: |
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/enmaas-kind.XXXXXXXX")"
+          printf 'path=%s\n' "$work" >> "$GITHUB_OUTPUT" || { rmdir -- "$work"; exit 1; }
+
+      - name: Install checksum-pinned smoke tools
+        if: github.event_name == 'workflow_dispatch' && inputs.integration_smoke
+        timeout-minutes: 4
+        env:
+          SMOKE_WORK: ${{ steps.smoke-workspace.outputs.path }}
+        run: exec bash scripts/ci/enmaas-kind-smoke.sh install
+
+      - name: Smoke-test the exact AMD64 candidate against EnMaaS
+        if: github.event_name == 'workflow_dispatch' && inputs.integration_smoke
+        timeout-minutes: 22
+        env:
+          SMOKE_WORK: ${{ steps.smoke-workspace.outputs.path }}
+          CANDIDATE_DIGEST: ${{ steps.verified-candidates.outputs.amd64_digest }}
+        run: |
+          exec bash scripts/ci/enmaas-kind-smoke.sh smoke \
+            "$PWD/dist/enmaas_${CANDIDATE_VERSION}_linux_amd64" "$CANDIDATE_VERSION" "$CANDIDATE_DIGEST"
+
+      - name: Clean up the owned smoke resources and publish evidence
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.integration_smoke && steps.smoke-workspace.outputs.path != ''
+        timeout-minutes: 3
+        env:
+          SMOKE_WORK: ${{ steps.smoke-workspace.outputs.path }}
+        run: exec bash scripts/ci/enmaas-kind-smoke.sh cleanup
 
   package:
     name: Publish CLI container image
