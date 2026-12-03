@@ -43,8 +43,10 @@ The CLI requires both `--username` and `--groups` for creation, and a
 username for list, get and revoke. The backend can require extra identity
 headers. For example, the qualified single-server contracts require groups
 for authenticated key operations, including config. For optional synthetic
-key creation, `users bulk-create --create-keys` uses the separate
-`--maas-server`, `--maas-username` and `--maas-groups` settings.
+key creation, `users bulk-create --create-keys` uses the partner user-management
+bearer at `/api/v1/users/{user_id}/keys`. The server selects ownership, groups
+and expiry and tracks keys for deactivation. Legacy `--maas-*` flags are
+deprecated and ignored.
 
 Load credentials into the intended invocation's `ENMAAS_TOKEN` environment
 when possible. Keep credential-bearing stdout, including direct key creation,
@@ -55,8 +57,7 @@ outside this redaction path. Keep it disabled for credentialed commands.
 For a private CA, pass a PEM bundle of trusted public certificates through
 `--ca-file` or `ENMAAS_CA_FILE`. The bundle supplements system trust.
 Invalid CA files fail before requests. HTTPS verifies certificate trust,
-hostnames and expiry, including the secondary MaaS connection in
-`users bulk-create --create-keys`.
+hostnames and expiry, including partner-user key creation.
 
 Set `--origin` for deployments that enforce a management Origin on session
 requests. Supply the approved HTTP(S) origin without a path, query, fragment
@@ -328,10 +329,10 @@ enmaas users create \
 
 ### enmaas users bulk-create
 
-Generate synthetic test accounts. Optional keys are created under the
-MaaS operator identity, expire after 30 days and have their one-time values
-discarded. Deactivating the generated accounts leaves those keys in place.
-For recipient-owned keys use the [managed onboarding workflow](onboarding.md).
+Generate synthetic test accounts. Optional keys belong to each created user,
+use server-selected expiry and groups, and are tracked for revocation when
+the user is deactivated. One-time key values are discarded. For credential
+delivery use the [managed onboarding workflow](onboarding.md).
 The command stops on the first failure and reports the counts of confirmed
 accounts and keys in the error. An unconfirmed account is excluded from
 the count and does not proceed to key creation.
@@ -341,19 +342,25 @@ the count and does not proceed to key creation.
 | `--count` | Number of users to create. |
 | `--email-prefix` | Generated email prefix. |
 | `--key-name-prefix` | Generated key-name prefix. |
-| `--create-keys` | Create one API key per user, owned by the MaaS operator identity. |
-| `--maas-server` | MaaS API server used for key creation. |
-| `--maas-username` | Trusted key-service caller username; owns the generated keys. |
-| `--maas-groups` | Trusted key-service caller groups. |
+| `--create-keys` | Create one API key per user. |
+| `--maas-server` | Deprecated; accepted but ignored. Key creation uses the partner user API. |
+| `--maas-username` | Deprecated; accepted but ignored. The server selects the key owner. |
+| `--maas-groups` | Deprecated; accepted but ignored. The server selects key groups. |
 
 ```sh
-enmaas users bulk-create \
-  --count 10 \
-  --create-keys \
-  --maas-server http://127.0.0.1:18080 \
-  --maas-username admin \
-  --maas-groups GE
+enmaas --server http://127.0.0.1:18081 --token "$USER_MANAGEMENT_TOKEN" \
+  users bulk-create --count 10 --create-keys
 ```
+
+Bulk keys follow the server's expiry policy; the CLI no longer imposes a 30-day
+lifetime. The metering service must provide the per-user key endpoint and have
+its MaaS connection and `PARTNER_USER_KEY_GROUP` configured. Unavailable key
+minting fails the command; there is no fallback that mints as an administrator.
+A failure can leave already-created users or earlier keys in place. Reconcile
+those accounts before retrying; the command does not roll back a partial batch.
+Aggregate success output is printed only after the complete batch succeeds.
+Errors include confirmed progress counts. Legacy flag warnings are written to
+stderr, leaving `--json` stdout as one JSON document.
 
 ### enmaas users provision
 

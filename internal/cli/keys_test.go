@@ -450,15 +450,17 @@ func TestKeysCreateCommandConfirmsMutation(t *testing.T) {
 			switch request.URL.Path {
 			case "/api/v1/users":
 				respondWithCreatedPartner(t, writer, request)
-			case "/v1/api-keys":
+			default:
+				if !strings.HasPrefix(request.URL.Path, "/api/v1/users/") || !strings.HasSuffix(request.URL.Path, "/keys") {
+					t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
+					return
+				}
 				var body struct {
 					Name string `json:"name"`
 				}
 				_ = json.NewDecoder(request.Body).Decode(&body)
 				createdName = body.Name
 				http.Error(writer, "key service unavailable", http.StatusBadGateway)
-			default:
-				t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
 			}
 		}))
 		defer server.Close()

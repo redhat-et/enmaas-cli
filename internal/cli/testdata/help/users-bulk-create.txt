@@ -1,10 +1,10 @@
-Create multiple partner users and optionally create one API key per user. Keys are created under the MaaS operator identity given by --maas-username: they are not associated with the created users, are not revoked when those users are deactivated, expire after 30 days, and their one-time secret values are discarded. This command is intended for synthetic test-data generation, not credential delivery.
+Create multiple partner users and optionally create one API key per user.
 
 Usage:
   enmaas users bulk-create [flags]
 
 Examples:
-  enmaas users bulk-create --count 10 --create-keys --maas-server http://127.0.0.1:18080 --maas-username admin --maas-groups GE
+  enmaas users bulk-create --count 10 --create-keys
 
 Flags:
       --count int                number of users to create (default 1)
@@ -12,9 +12,9 @@ Flags:
       --email-prefix string      generated email prefix (default "enmaas-cli-user")
   -h, --help                     help for bulk-create
       --key-name-prefix string   generated API key name prefix (default "enmaas-cli")
-      --maas-groups strings      trusted key-service caller groups
-      --maas-server string       EnMaaS API server used to create keys
-      --maas-username string     trusted key-service caller username
+      --maas-groups strings      deprecated: ignored; the server selects key groups
+      --maas-server string       deprecated: ignored; keys use the partner user API
+      --maas-username string     deprecated: ignored; the server selects key ownership
 
 Global Flags:
       --ca-file string     PEM file of certificate authorities that supplement system trust

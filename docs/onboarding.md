@@ -122,6 +122,7 @@ secret-based validity evidence distinct.
 ## Direct and synthetic issuance
 
 `keys create` is direct MaaS administration. Plan explicit revocation for
-those credentials. `users bulk-create --create-keys` generates expiring
-operator-owned keys for synthetic test data and discards the one-time values.
-Use the managed workflow above for recipient-owned delivery.
+those credentials. `users bulk-create --create-keys` generates user-owned keys
+through the partner user API, with server-selected groups and expiry and tracked
+revocation on deactivation. It discards the one-time values and reports only
+aggregate counts. Use the managed workflow above for recipient credential delivery.

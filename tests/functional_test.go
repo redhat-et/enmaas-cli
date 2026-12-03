@@ -242,6 +242,64 @@ func runFunctionalScenarios(t *testing.T, binary, dashboard string, oc functiona
 			t.Fatal(err)
 		}
 	})
+	t.Run("bulk keys follow partner ownership and deactivation", func(t *testing.T) {
+		if !allowMutations {
+			t.Skip("bulk user/key creation requires ENMAAS_FUNCTIONAL_ALLOW_MUTATIONS=1 and operator approval")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		command := exec.CommandContext(ctx, "oc", functionalTargetArgs(contextName,
+			"port-forward", "--address", "127.0.0.1", "service/maas-api", ":8080")...)
+		forward, err := startFunctionalForward(command, cancel, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(forward.stop)
+		prefix := "functional-cli-bulk-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		token := functionalSecret(t, oc, "metering-user-management-api", "token")
+		query := func(sql string) []byte {
+			t.Helper()
+			output, err := oc("exec", "aigateway-pg-1", "--", "psql", "-U", "postgres", "-d", "aigateway", "-Atc", sql)
+			if err != nil {
+				t.Fatal("read bulk fixture records failed")
+			}
+			return output
+		}
+		t.Cleanup(func() {
+			rows := strings.Fields(string(query("SELECT user_id::text FROM partner_users WHERE tags->>'email' LIKE '" + prefix + "-%@example.com'")))
+			for _, id := range rows {
+				if _, err := run("cleanup bulk user", token, "--server", dashboard, "users", "deactivate", id); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		result := mustRun(t, "bulk create partner-owned keys", token, "--server", dashboard, "users", "bulk-create", "--count", "2", "--email-prefix", prefix, "--create-keys")
+		if result["created_users"] != float64(2) || result["created_keys"] != float64(2) {
+			t.Fatal("bulk counts mismatch")
+		}
+		var keys []struct {
+			UserID   string `json:"user_id"`
+			Username string `json:"username"`
+			ID       string `json:"key_id"`
+		}
+		output := query("SELECT COALESCE(json_agg(json_build_object('user_id',u.user_id,'username',k.username,'key_id',k.key_id)), '[]'::json) FROM partner_users u JOIN partner_user_keys k ON k.user_id=u.user_id WHERE u.tags->>'email' LIKE '" + prefix + "-%@example.com'")
+		if err := json.Unmarshal(output, &keys); err != nil || len(keys) != 2 {
+			t.Fatal("bulk keys were not tracked for their users")
+		}
+		for _, key := range keys {
+			if !strings.HasPrefix(key.Username, prefix+"-") {
+				t.Fatal("bulk key has wrong owner")
+			}
+			mustRun(t, "deactivate bulk user", token, "--server", dashboard, "users", "deactivate", key.UserID)
+			value, err := forward.run(run, "read deactivated bulk key", "", "--server", forward.server, "--username", key.Username, "--groups", "GE", "keys", "get", key.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value["status"] != "revoked" {
+				t.Fatal("deactivation left a bulk key active")
+			}
+		}
+	})
+
 }
 
 func functionalFixtureID(t *testing.T, variable string) string {

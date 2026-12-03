@@ -538,10 +538,6 @@ func TestServiceURLCredentialSafety(t *testing.T) {
 		{"unbracketed IPv6", "http://2001:db8::1:8080/" + marker, []string{"health"}, false, false},
 		{"valid base path", server.URL + "/prefix", []string{"ready"}, true, true},
 		{"DNS name", strings.Replace(server.URL, "127.0.0.1", "localhost", 1), []string{"health"}, true, true},
-		{"secondary MaaS URL", server.URL, []string{"users", "bulk-create", "--create-keys",
-			"--maas-server", server.URL + "#" + marker, "--maas-username", "operator", "--maas-groups", "GE"}, false, false},
-		{"secondary MaaS malformed host", server.URL, []string{"users", "bulk-create", "--create-keys",
-			"--maas-server", "http://[not-an-ip]:8080", "--maas-username", "operator", "--maas-groups", "GE"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ENMAAS_SERVER", tc.url)

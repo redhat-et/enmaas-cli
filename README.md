@@ -58,6 +58,14 @@ enmaas --server "$METERING_URL" health --json
 enmaas --server "$GATEWAY_ORIGIN" models public --json
 ```
 
+`users bulk-create --create-keys` mints each key through the partner user API,
+which selects its owner, groups and expiry and records it for revocation when
+the user is deactivated. Configure `PARTNER_USER_KEY_GROUP` and the MaaS
+connection on the metering service. Bulk creation needs only the metering
+`--server` and user-management `--token`; legacy `--maas-*` flags are accepted
+but deprecated and ignored. Use `keys create` for a separately managed key
+with an explicit lifetime.
+
 Use [models gateway](docs/cli-reference.md#enmaas-models-gateway) with an
 approved HTTPS origin and a recipient key file to read the authenticated
 Praxis catalog.
