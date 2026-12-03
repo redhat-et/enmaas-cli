@@ -163,7 +163,7 @@ func TestUsersBulkCreateStopsAtUnconfirmedAccount(t *testing.T) {
 					t.Error("unexpected partner key request")
 				}
 				keys.Add(1)
-				_ = json.NewEncoder(w).Encode(map[string]string{"id": "synthetic-key-id", "key": "synthetic-secret", "name": body.Name, "username": emails[id]})
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": "synthetic-key-id", "key": "synthetic-secret", "name": body.Name, "username": emails[id], "status": "active"})
 			}))
 			defer server.Close()
 			var stdout, stderr bytes.Buffer
@@ -1107,7 +1107,7 @@ func TestUsersBulkCreateCommandWithPrivateCA(t *testing.T) {
 			t.Error("invalid key request")
 		}
 		keys.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": "key-id", "key": "sk-oai-secret", "name": body.Name, "username": email})
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "key-id", "key": "sk-oai-secret", "name": body.Name, "username": email, "status": "active"})
 	}))
 	caFile := authority.writePEM(t, "ca.pem")
 	for _, invalid := range []bool{false, true} {
@@ -1475,7 +1475,7 @@ func TestUsersBulkCreateRejectsMismatchedKeyResponse(t *testing.T) {
 					Name string `json:"name"`
 				}
 				_ = json.NewDecoder(r.Body).Decode(&body)
-				value := map[string]string{"id": "key-id", "name": body.Name, "username": email, "key": "sk-secret"}
+				value := map[string]string{"id": "key-id", "name": body.Name, "username": email, "key": "sk-secret", "status": "active"}
 				if field == "username" {
 					value[field] = "admin"
 				} else {
@@ -1488,11 +1488,104 @@ func TestUsersBulkCreateRejectsMismatchedKeyResponse(t *testing.T) {
 			cmd := cli.NewRootCommand(&stdout, &stderr)
 			cmd.SetArgs([]string{"--server", server.URL, "--token", "partner-token", "users", "bulk-create", "--create-keys"})
 			err := cmd.Execute()
-			if err == nil || !strings.Contains(err.Error(), "mismatched response") {
+			if err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
 				t.Fatal("invalid ownership/metadata reported success")
 			}
 			if stdout.Len() != 0 || strings.Contains(err.Error()+stderr.String(), "sk-secret") {
 				t.Error("failure emitted result or secret")
+			}
+		})
+	}
+}
+
+// TestUsersBulkCreateRejectsUnconfirmedKeyResponses converts the four
+// synthetic review probes into regression coverage: a same-origin redirect
+// on the key mutation must not be followed, a failure body carrying
+// one-time key material must not reach diagnostics, and accepted-but-
+// unconfirmed or revoked key responses must not increment created_keys.
+// Confirmed account progress stays accurate in every failure diagnostic.
+func TestUsersBulkCreateRejectsUnconfirmedKeyResponses(t *testing.T) {
+	const responseMarker = "test-only-new-key-marker"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		keyState string
+	}{
+		{"redirect refused", http.StatusTemporaryRedirect, "active"},
+		{"failure response sanitized", http.StatusBadGateway, "active"},
+		{"revoked key not counted", http.StatusOK, "revoked"},
+		{"noncontract success not counted", http.StatusAccepted, "active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var followups, keyRequests atomic.Int32
+			var email string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/users":
+					var body struct {
+						ID   string            `json:"user_id"`
+						Tags map[string]string `json:"tags"`
+					}
+					if json.NewDecoder(r.Body).Decode(&body) != nil {
+						t.Error("unexpected account payload")
+						return
+					}
+					email = body.Tags["email"]
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body.ID, "active": true})
+					return
+				case r.URL.Path == "/alternate":
+					followups.Add(1)
+				case strings.HasSuffix(r.URL.Path, "/keys"):
+					keyRequests.Add(1)
+					if tc.status == http.StatusTemporaryRedirect {
+						w.Header().Set("Location", "/alternate")
+						w.WriteHeader(tc.status)
+						return
+					}
+					if tc.status == http.StatusBadGateway {
+						http.Error(w, responseMarker, tc.status)
+						return
+					}
+					var request struct {
+						Name string `json:"name"`
+					}
+					if json.NewDecoder(r.Body).Decode(&request) != nil {
+						t.Error("unexpected key payload")
+						return
+					}
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(map[string]string{"id": "test-id", "key": responseMarker,
+						"name": request.Name, "username": email, "status": tc.keyState})
+				default:
+					t.Error("unexpected path")
+					return
+				}
+			}))
+			defer server.Close()
+
+			var out, diagnostic bytes.Buffer
+			cmd := cli.NewRootCommand(&out, &diagnostic)
+			cmd.SetArgs([]string{"--server", server.URL, "--token", "test-only-partner-bearer", "--json", "users", "bulk-create", "--create-keys"})
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("reported confirmed key creation for an unconfirmed response")
+			}
+			if hits := followups.Load(); hits != 0 {
+				t.Errorf("followed a same-origin redirect on the key mutation (%d extra requests)", hits)
+			}
+			if keyRequests.Load() != 1 {
+				t.Errorf("key requests = %d, want exactly one with no retry", keyRequests.Load())
+			}
+			message := err.Error() + diagnostic.String() + out.String()
+			if strings.Contains(message, responseMarker) {
+				t.Error("failure diagnostic included synthetic response key marker")
+			}
+			if !strings.Contains(message, "created_users=1 created_keys=0") {
+				t.Errorf("failure diagnostic lost confirmed progress counts: %v", err)
+			}
+			if out.Len() != 0 {
+				t.Errorf("failure produced success output: %q", out.String())
 			}
 		})
 	}

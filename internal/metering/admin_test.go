@@ -474,3 +474,93 @@ func TestCreatePartnerUserKeyRejectsBackendFailure(t *testing.T) {
 		server.Close()
 	}
 }
+
+// TestCreatePartnerUserKeyRejectsUnconfirmedResponses holds per-user key
+// creation to the verified PriceTag contract: a confirmed mint answers
+// HTTP 200 with an active key record carrying a nonblank identifier, the
+// one-time key value and the requested name. Redirects are never followed,
+// untrusted response bodies never reach diagnostics, and every unconfirmed
+// outcome reports reconciliation instead of success.
+func TestCreatePartnerUserKeyRejectsUnconfirmedResponses(t *testing.T) {
+	const marker = "synthetic-one-time-key-marker"
+	keyRecord := func(w http.ResponseWriter, status int, mutate func(map[string]string)) {
+		record := map[string]string{"id": "key-id", "key": marker, "name": "bulk-key", "username": "user@example.com", "status": "active"}
+		if mutate != nil {
+			mutate(record)
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(record)
+	}
+	for _, tc := range []struct {
+		name    string
+		respond func(http.ResponseWriter)
+	}{
+		{"same-origin redirect", func(w http.ResponseWriter) {
+			w.Header().Set("Location", "/redirect-target")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}},
+		{"gateway failure body", func(w http.ResponseWriter) { http.Error(w, marker, http.StatusBadGateway) }},
+		{"accepted without confirmation", func(w http.ResponseWriter) { keyRecord(w, http.StatusAccepted, nil) }},
+		{"revoked key", func(w http.ResponseWriter) { keyRecord(w, http.StatusOK, func(r map[string]string) { r["status"] = "revoked" }) }},
+		{"missing key identifier", func(w http.ResponseWriter) { keyRecord(w, http.StatusOK, func(r map[string]string) { r["id"] = "" }) }},
+		{"missing one-time key value", func(w http.ResponseWriter) { keyRecord(w, http.StatusOK, func(r map[string]string) { r["key"] = "" }) }},
+		{"key name mismatch", func(w http.ResponseWriter) { keyRecord(w, http.StatusOK, func(r map[string]string) { r["name"] = "other-name" }) }},
+		{"malformed record", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<not-json>" + marker))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.URL.Path == "/redirect-target" {
+					t.Error("same-origin redirect was followed")
+					return
+				}
+				tc.respond(w)
+			}))
+			defer server.Close()
+			client := metering.New(httpapi.New(server.URL, "partner-token", time.Second))
+			key, err := client.CreatePartnerUserKey(context.Background(), "user-id", metering.CreatePartnerUserKeyRequest{Name: "bulk-key"})
+			if err == nil {
+				t.Fatal("unconfirmed key creation reported success")
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("requests = %d, want exactly one with no followed redirect or retry", requests.Load())
+			}
+			message := err.Error()
+			if strings.Contains(message, marker) || strings.Contains(message, "/redirect-target") {
+				t.Error("diagnostic disclosed untrusted response content or the redirect destination")
+			}
+			if !strings.Contains(message, "could not be confirmed") {
+				t.Errorf("diagnostic lacked reconciliation framing: %v", err)
+			}
+			if key != (metering.PartnerUserKey{}) {
+				t.Error("unconfirmed response returned a key record")
+			}
+		})
+	}
+}
+
+// TestCreatePartnerUserKeyGuardsCredentialOverlappingIdentifier verifies
+// that a user identifier overlapping a configured credential is withheld
+// from reconciliation guidance in both its raw and request-path form.
+func TestCreatePartnerUserKeyGuardsCredentialOverlappingIdentifier(t *testing.T) {
+	const bearer = "synthetic-partner-bearer"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "synthetic-one-time-key-marker", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	client := metering.New(httpapi.New(server.URL, bearer, time.Second))
+	_, err := client.CreatePartnerUserKey(context.Background(), bearer, metering.CreatePartnerUserKeyRequest{Name: "bulk-key"})
+	if err == nil {
+		t.Fatal("gateway failure reported success")
+	}
+	if !strings.Contains(err.Error(), "502") {
+		t.Errorf("diagnostic lacked the failure status: %v", err)
+	}
+	if strings.Contains(err.Error(), bearer) {
+		t.Error("credential-overlapping identifier reached the diagnostic")
+	}
+}

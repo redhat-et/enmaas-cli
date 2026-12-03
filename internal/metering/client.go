@@ -426,14 +426,64 @@ func (client *Client) CreatePartnerUser(ctx context.Context, request CreatePartn
 	return wire.PartnerUser, nil
 }
 
-func (client *Client) CreatePartnerUserKey(ctx context.Context, userID string, request CreatePartnerUserKeyRequest) (PartnerUserKey, error) {
+// CreatePartnerUserKey mints one MaaS API key for an existing partner user
+// through PriceTag's per-user key endpoint, which selects the user's
+// identity, tracks the created key and revokes tracked keys when the user
+// is deactivated. The verified PriceTag contract (revision 2157fba)
+// confirms a mint with HTTP 200 and the created key record: a nonblank key
+// identifier, the one-time key value, the requested name and an active
+// status. Anything else leaves the mint unconfirmed — the key may exist
+// without being counted — and is reported for reconciliation.
+func (client *Client) CreatePartnerUserKey(ctx context.Context, userID string, request CreatePartnerUserKeyRequest, configuredBearers ...string) (PartnerUserKey, error) {
+	owner := strings.TrimSpace(userID)
+	unconfirmed := func(cause error) (PartnerUserKey, error) {
+		account := "the created user"
+		if owner != "" && !client.transport.CredentialsOverlapIdentifier(userID, configuredBearers...) {
+			account += " " + owner
+		}
+		return PartnerUserKey{}, fmt.Errorf("partner key creation could not be confirmed: %w. The key may have been created. Reconcile %s and its keys before retrying.", cause, account)
+	}
+
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodPost, Path: "/api/v1/users/" + url.PathEscape(userID) + "/keys", Body: request,
+		// Mutating partner-user requests never follow redirects, including
+		// same-origin ones: a followed redirect could silently mint a key
+		// while the CLI reports a different outcome.
+		DisableRedirects: true,
 	})
 	if err != nil {
-		return PartnerUserKey{}, err
+		// The failure is reduced to a controlled classification: the HTTP
+		// method, path and status of an API error, or a safely categorized
+		// transport failure. Response bodies are omitted because they can
+		// carry one-time key material. The request path embeds the user
+		// identifier, so a credential-overlapping identifier is withheld
+		// from the diagnostic in its escaped path form as well.
+		var apiError httpapi.APIError
+		if errors.As(err, &apiError) && client.transport.CredentialsOverlapIdentifier(userID, configuredBearers...) {
+			return unconfirmed(fmt.Errorf("HTTP %d", apiError.StatusCode))
+		}
+		return unconfirmed(errors.New(mutationFailureDetail(err)))
 	}
-	return decode[PartnerUserKey](response)
+	if response.StatusCode != http.StatusOK {
+		return unconfirmed(fmt.Errorf("HTTP %d: expected HTTP 200 with the created key", response.StatusCode))
+	}
+	var key PartnerUserKey
+	if err := json.Unmarshal(response.Body, &key); err != nil {
+		return unconfirmed(errors.New("invalid key response"))
+	}
+	if strings.TrimSpace(key.ID) == "" {
+		return unconfirmed(errors.New("response did not include the key identifier"))
+	}
+	if strings.TrimSpace(key.Key) == "" {
+		return unconfirmed(errors.New("response did not include the one-time key value"))
+	}
+	if key.Name != strings.TrimSpace(request.Name) {
+		return unconfirmed(fmt.Errorf("response did not confirm the requested key name %q", request.Name))
+	}
+	if key.Status != "active" {
+		return unconfirmed(errors.New("response did not confirm an active key"))
+	}
+	return key, nil
 }
 
 func (client *Client) LoginWithAPIKey(ctx context.Context, apiKey string) error {

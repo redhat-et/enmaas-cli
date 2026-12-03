@@ -118,12 +118,15 @@ func newUsersBulkCreateCommand() *cobra.Command {
 					continue
 				}
 				keyName := fmt.Sprintf("%s-%s", keyNamePrefix, random)
-				key, err := users.CreatePartnerUserKey(command.Context(), userID, metering.CreatePartnerUserKeyRequest{Name: keyName})
+				key, err := users.CreatePartnerUserKey(command.Context(), userID, metering.CreatePartnerUserKeyRequest{Name: keyName}, configuredBearer)
 				if err != nil {
-					return withProgress(fmt.Errorf("partner key creation %q for user %s could not be confirmed; reconcile the created user before retrying: %w", keyName, userID, err))
+					// The generated key name is the operator's handle for
+					// reconciling an unconfirmed mint: the key service is
+					// searchable by name, while the identifier is unknown.
+					return withProgress(fmt.Errorf("key %q: %w", keyName, err))
 				}
-				if key.ID == "" || key.Key == "" || key.Name != keyName || key.Username != strings.TrimSpace(email) {
-					return withProgress(fmt.Errorf("partner key service returned an incomplete or mismatched response; reconcile the created user before retrying"))
+				if key.Username != strings.TrimSpace(email) {
+					return withProgress(fmt.Errorf("partner key creation could not be confirmed: the response did not confirm the expected key owner; reconcile the created user before retrying"))
 				}
 				createdKeys++
 			}
