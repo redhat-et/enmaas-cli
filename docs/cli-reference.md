@@ -73,6 +73,30 @@ Exact-key get, creation, validation and revocation, quota sessions and the
 partner and management user changes reject redirects. See the
 [capability matrix](capability-matrix.md) for profile-specific limitations.
 
+### Standalone Mini profile
+
+Mini's published single-server profile exposes the gateway on `:8443` but binds
+the MaaS key service and PriceTag metering to loopback. Forward both internal
+ports and use each service's own scheme, CA and identity context:
+
+| Service | Example origin | Notes |
+|---|---|---|
+| Praxis gateway | `https://gateway.example.com:8443` | `--ca-file` with the deployment CA |
+| MaaS key service | `https://127.0.0.1:18086` | HTTPS only; `--ca-file` with the MaaS CA |
+| PriceTag metering | `http://127.0.0.1:18087` | `health` and `ready`; no bearer |
+
+For key operations on the validated profile, pass
+`--tenant models-as-a-service --groups system:authenticated` together with
+`--username`. A plain-HTTP request to the HTTPS MaaS service fails with
+`400 Client sent an HTTP request to an HTTPS server`.
+
+Not every route is enabled on every profile. On the validated standalone
+profile, `users`, `usage user`, `usage report` and `models list` return
+`503 partner API authentication is not configured`, and `policy decide`
+returns `401 unauthorized` without a policy-service bearer. Treat these as
+configuration-dependent, not transient. See the
+[capability matrix](capability-matrix.md#published-mini-live-profile-2026-12-08).
+
 ## Command reference
 
 ### enmaas
@@ -115,6 +139,11 @@ A missing key ID, missing one-time value or failed request leaves creation
 unconfirmed. Reconcile the requested name or, for a nameless ephemeral key,
 the caller's recent keys before retrying. When available, the diagnostic
 retains the HTTP status without including response bodies or key values.
+
+A deterministic `400` can still produce the "could not be confirmed" wording,
+including an expiry above the backend maximum. Listing the caller's keys before
+retrying remains correct: in the validated standalone profile, the rejected
+write had not created a key.
 
 If creation is confirmed and a write fails, the CLI reports failed delivery.
 Some text or JSON may already have been written. Check the confirmed ID or

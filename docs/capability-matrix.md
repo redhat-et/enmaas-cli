@@ -62,6 +62,45 @@ live and source evidence.
 | 22 | `quota set` | SV+UQ | UQ | SV+UQ | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token |
 | 23 | `models gateway` | UQ | UQ | UQ | UQ | UQ | UQ |
 
+## Published Mini live profile (2026-12-08)
+
+A compiled CLI at `e7168bf` was executed against Mini `ad35641` with its
+published-image PriceTag profile on RHEL 9.8 and a real OpenAI-compatible
+provider. The instance was disposable and terminated after the run. Praxis,
+MaaS and metering digests matched the Helm `ddbe7fe` pins:
+`240bcdaa…` (Praxis), `cadfb155…` (`enmaas-api`) and `2b158902…`
+(`pricetag-metering`).
+
+| Command | Result | Endpoint and note |
+|---|---|---|
+| `health`, `ready` | **LV** | Metering over a loopback forward; no bearer |
+| `keys config` | **LV** | MaaS HTTPS + CA; 90-day maximum, 1-hour ephemeral maximum |
+| `keys list` | **LV** | Shows the recipient's tracked keys and status |
+| `keys create` | **LV** | One-time value returned; revocable through the CLI |
+| `keys get`, `keys revoke` | **LV** | Metadata read and exact-ID revocation both confirmed |
+| `keys validate` | **LV** | Returned identity, groups and tenant for a real key |
+| `models public` | **LV** | Anonymous gateway catalog |
+| `models gateway` | **LV** | Authenticated Praxis catalog with the recipient key |
+| `quota me` | **LV** | Gateway session; reflected the test request's real spend |
+| `quota get`, `quota set` | **LV** | Administrator session; the default was restored after the check |
+| `users create`, `users list`, `users deactivate`, `users reactivate` | **CD** | `503 partner API authentication is not configured` |
+| `usage user`, `usage report` | **CD** | Same partner-API configuration gap |
+| `models list` | **CD** | Same partner-API configuration gap |
+| `policy decide` | **CD** | `401 unauthorized`; the profile exposes no policy bearer |
+
+Two behavior notes from the run:
+
+- `keys create` with an expiry above the backend maximum returned a
+  deterministic `400`, but the CLI reported
+  `key creation outcome could not be confirmed`. Listing keys confirmed that
+  no key was created. Reconciliation before retrying is still the correct
+  sequence.
+- `quota me` for the `admin` key reported `exempt:false, enforced:true`, so the
+  quota view does not demonstrate an admission-time administrator exemption.
+
+This profile is a configuration qualification, not a new release baseline.
+Repeat it for each exact RHEL/Helm configuration and image set.
+
 ## How to use the recorded evidence
 
 - Isolated OpenShift verified `health`, `ready`, `models public`,
