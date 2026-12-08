@@ -47,12 +47,16 @@ paths use a loopback TLS listener and synthetic key files.
 
 ## Automated CI checks
 
-The `CI` workflow keeps the existing `Test` job and adds coverage without a
-second workflow or test framework. The job runs on pull requests, pushes to
-`main` and `candidate-ci/**`, and manual dispatch. Module integrity, `go vet`
-and `make test-all` run on every event with the pinned Go 1.26.11 toolchain
-and `GOFLAGS=-mod=readonly`. Candidate and publisher build environments are
-unchanged.
+The `CI` workflow keeps the established `Test` check name for the Linux AMD64
+job. It runs on pull requests, pushes to `main` and `candidate-ci/**`, and
+manual dispatch. It verifies the native Linux AMD64 host and Go target, then
+checks module integrity, runs `go vet` and runs `make test-all` with pinned
+Go 1.26.11 and `GOFLAGS=-mod=readonly`. The compiled CLI suite uses
+`dist/enmaas` built by that same Make target.
+
+`Offline functional tests` and `Mocked Kind regression` run in parallel with
+`Test` on pull requests and pushes to `main`. The two opt-in candidate and
+actual Kind paths share the `Test` runner and its verified candidate binaries.
 
 Module integrity runs before vet:
 
@@ -64,13 +68,15 @@ go mod verify
 git diff --exit-code HEAD -- go.mod go.sum
 ```
 
-The tracked module files are checked again after the functional suites, so a
-test that edits `go.mod` or `go.sum` fails the job. Normal Go checksum
-database behavior is preserved.
+Each Go test job checks that its tracked module files are unchanged. Normal
+Go checksum database behavior is preserved.
 
-On pull requests and pushes to `main` only, the job runs all seven existing
-offline functional groups against the executable already built by
-`make test-all`:
+### Offline functional tests
+
+The separate Linux AMD64 job builds from the same event checkout and tests
+its own `dist/enmaas`. It uses the existing build target and Go cache so it
+can start in parallel without an artifact upload or download. Run the same
+tests locally after `make build`:
 
 ```sh
 ENMAAS_BIN="$PWD/dist/enmaas" go test -json -tags functional ./tests \
@@ -86,11 +92,13 @@ A missing, renamed, skipped or failing group fails the job. Additional future
 `TestFunctionalOffline*` groups also run. The selector excludes
 `TestFunctionalCLI` and every live harness. These groups use loopback and
 synthetic fixtures; no live EnMaaS deployment or credential is required.
-Candidate and manual events keep their previous scope and skip this step.
+Candidate-branch pushes and manual dispatches skip this job.
 
-The mocked Kind suite is also limited to pull requests and `main` pushes and
-runs when a relevant dependency path changed, or whenever the comparison is
-uncertain:
+### Mocked Kind regression
+
+The job runs a checkout and path decision for pull requests and `main` pushes.
+It executes the suite when a relevant dependency path changed or the
+comparison is uncertain:
 
 - `scripts/ci/`
 - `.github/workflows/`
@@ -114,7 +122,16 @@ python3 scripts/ci/test-enmaas-kind-smoke.py -v
 This mocked suite uses local command doubles and seven failure-oriented cases;
 it does not create a cluster or require credentials. It is distinct from the
 opt-in actual Kind deployment smoke described below. Candidate and manual
-events never run the mocked suite.
+events never run the mocked suite. If Git proves a delta irrelevant, only the
+test step is skipped. The successful job records that the path gate passed.
+
+### Container publication and required checks
+
+Container publication runs only on pushes to `main`, after `Test`,
+`Offline functional tests` and `Mocked Kind regression` all succeed. ARM64 is
+a PR-only job. For branch protection, keep `Test` and consider requiring all
+three other PR validation checks after hosted verification. Publication and
+optional candidate or integration runs are outside the PR gates.
 
 ### Native Linux ARM64
 
@@ -144,15 +161,14 @@ assertions. A renamed or missing selector fails the presence check before the
 compiled tests run. Neither a missing nor an incompatible executable can
 produce a false pass. The job checks `go.mod`/`go.sum` after the tests. It does
 not repeat vet, the tagged offline functional suites, mocked Kind, candidate
-packaging or publication; those remain in the AMD64 Test and package jobs.
+packaging or publication. Those checks run in their corresponding AMD64 jobs.
 
-The target runtime is roughly one to two runner minutes, bounded at five.
-Hosted timing and ARM64 runner scheduling remain unverified until an authorised
-hosted run. When it runs on a native ARM64 runner, the lane is designed to
-establish source and executable compatibility for the exact revision; it does
-not qualify ARM64 container images, versioned candidate transfer, macOS or
-backend deployment. A local macOS ARM64 build, Linux ARM64 cross-compilation
-or simulated workflow run is not native Linux ARM64 qualification.
+The five-minute bound includes checkout and setup. The original
+[hosted qualification run](https://github.com/redhat-et/enmaas-cli/actions/runs/47511554550)
+measured 42 seconds on a native Linux ARM64 runner. That run verifies source
+and executable compatibility for its checked-out revision. ARM64 container
+images, versioned candidate transfer, macOS and backend deployment have
+separate qualification scopes.
 
 ## Verify an exact candidate executable
 
@@ -205,11 +221,9 @@ path changes or the path comparison is uncertain, as described in
 [Automated CI checks](#automated-ci-checks). The packet-filter check runs
 inside the opted-in AMD64 job.
 
-Native Linux ARM64 execution is configured in the pull-request-only job
-described in [Automated CI checks](#automated-ci-checks), but it has not run on
-a native hosted runner. Hosted scheduling and native qualification remain
-pending. The versioned candidates are still built and inspected on AMD64; exact
-ARM64 candidate artifact execution is not covered.
+Native Linux ARM64 PR tests use their own checkout-built binary. The
+versioned ARM64 candidate is built and inspected on AMD64. Execution of that
+exact versioned ARM64 artifact remains separate from the native PR checks.
 
 ## Live verification boundaries
 
