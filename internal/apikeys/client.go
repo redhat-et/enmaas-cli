@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rcook/enmaas-cli/internal/httpapi"
 )
@@ -167,7 +169,23 @@ func decode[T any](response httpapi.Response) (T, error) {
 	return value, nil
 }
 
-func (client *Client) Create(ctx context.Context, request CreateRequest) (CreateResponse, error) {
+// CredentialsOverlapIdentifier reports whether rendering identifier could
+// disclose a configured credential. The direct-create transport deliberately
+// carries no bearer, so callers pass the effective and ambient configured
+// credentials explicitly; this is a diagnostic check only.
+func (client *Client) CredentialsOverlapIdentifier(identifier string, configuredBearers ...string) bool {
+	return client.transport.CredentialsOverlapIdentifier(identifier, configuredBearers...)
+}
+
+func (client *Client) Create(ctx context.Context, request CreateRequest, configuredBearers ...string) (CreateResponse, error) {
+	// Recovery guidance renders the caller and the requested key name. A
+	// caller may reuse a configured credential as either identifier, so any
+	// value whose raw or quoted form overlaps a credential is omitted. The
+	// key transport intentionally sends no bearer; configured credentials
+	// arrive through configuredBearers so the guard still sees them.
+	overlaps := func(value string) bool {
+		return client.transport.CredentialsOverlapIdentifier(value, configuredBearers...)
+	}
 	response, err := client.transport.Do(ctx, httpapi.Request{
 		Method: http.MethodPost, Path: "/v1/api-keys", Body: request, Headers: client.identityHeaders(),
 		// Mutating key-service requests never follow redirects, including
@@ -176,11 +194,11 @@ func (client *Client) Create(ctx context.Context, request CreateRequest) (Create
 		DisableRedirects: true,
 	})
 	if err != nil {
-		return CreateResponse{}, ambiguousKeyCreation(err, client.identity.Username, request)
+		return CreateResponse{}, ambiguousKeyCreation(err, client.identity.Username, request, overlaps)
 	}
 	created, err := decode[CreateResponse](response)
 	if err != nil {
-		return CreateResponse{}, fmt.Errorf("key creation outcome could not be confirmed: the response could not be decoded; the mutation may or may not have been applied; %s", keyCreateRecovery(client.identity.Username, request))
+		return CreateResponse{}, fmt.Errorf("key creation outcome could not be confirmed: the response could not be decoded; the mutation may or may not have been applied; %s", keyCreateRecovery(client.identity.Username, request, overlaps))
 	}
 	// The verified MaaS contract answers creation with the complete key
 	// record, including the one-time plaintext exactly once. An empty, null
@@ -188,25 +206,73 @@ func (client *Client) Create(ctx context.Context, request CreateRequest) (Create
 	// or may not have been applied — so it is reported for reconciliation
 	// rather than as success. The one-time key value is never echoed.
 	if validateKeyID(created.ID) != nil {
-		return CreateResponse{}, fmt.Errorf("key creation could not be confirmed: the response did not include a valid key identifier; the mutation may or may not have been applied; %s", keyCreateRecovery(client.identity.Username, request))
+		return CreateResponse{}, fmt.Errorf("key creation could not be confirmed: the response did not include a valid key identifier; the mutation may or may not have been applied; %s", keyCreateRecovery(client.identity.Username, request, overlaps))
 	}
 	if strings.TrimSpace(created.Key) == "" {
-		return CreateResponse{}, fmt.Errorf("key creation could not be confirmed: the response did not include the one-time key value; the mutation may or may not have been applied; %s", keyCreateRecovery(client.identity.Username, request))
+		return CreateResponse{}, fmt.Errorf("key creation could not be confirmed: the response did not include the one-time key value; the mutation may or may not have been applied; %s", keyCreateRecovery(client.identity.Username, request, overlaps))
 	}
 	return created, nil
 }
 
 // keyCreateRecovery returns operator reconciliation guidance for an
 // uncertain key-creation outcome. A named key is identified by its exact
-// requested name; a nameless ephemeral key was named by the service, so the
-// operator is directed to the caller's recent keys, including ephemeral
-// entries. The caller identity is the CLI's own configuration and is safe
-// to echo.
-func keyCreateRecovery(caller string, request CreateRequest) string {
-	if strings.TrimSpace(request.Name) != "" {
-		return fmt.Sprintf("list the caller's keys for %s and reconcile the exact requested key name %q before retrying", caller, request.Name)
+// requested name when the name is safe to display; a nameless ephemeral key
+// was named by the service, so the operator is directed to the caller's
+// recent keys, including ephemeral entries. The caller identity and key name
+// are omitted when their raw or quoted representation overlaps a configured
+// credential, because callers may reuse a credential as either identifier.
+// The key names sent to the service are unchanged.
+func keyCreateRecovery(caller string, request CreateRequest, overlaps func(string) bool) string {
+	callerDisplay, callerSafe := safeIdentifier(caller, overlaps)
+	keys := "the caller's keys"
+	if callerSafe {
+		keys = "the caller's keys for " + callerDisplay
 	}
-	return fmt.Sprintf("the service generated the key name: inspect the caller's recent keys for %s, including ephemeral entries, and revoke any unintended key before retrying", caller)
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		recent := "the caller's recent keys"
+		if callerSafe {
+			recent += " for " + callerDisplay
+		}
+		return fmt.Sprintf("the service generated the key name: inspect %s, including ephemeral entries, and revoke any unintended key before retrying", recent)
+	}
+	if !overlaps(name) && !overlaps(strconv.Quote(name)) {
+		return fmt.Sprintf("list %s and reconcile the exact requested key name %q before retrying", keys, name)
+	}
+	return fmt.Sprintf("list %s and reconcile the exact requested key name before retrying", keys)
+}
+
+// safeIdentifier renders a caller for recovery guidance. Ordinary printable
+// UTF-8 usernames are unchanged; invalid UTF-8 and runes that strconv.IsPrint
+// rejects (including non-breaking spaces) are quoted so they cannot alter the
+// diagnostic layout or make stderr invalid UTF-8. It reports false when the
+// raw, rendered or quoted form overlaps a configured credential, including
+// when escaping could create the overlap.
+func safeIdentifier(value string, overlaps func(string) bool) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", false
+	}
+	rendered := value
+	if !plainIdentifier(value) {
+		rendered = strconv.Quote(value)
+	}
+	if overlaps(value) || overlaps(rendered) || overlaps(strconv.Quote(value)) {
+		return "", false
+	}
+	return rendered, true
+}
+
+func plainIdentifier(value string) bool {
+	if !utf8.ValidString(value) {
+		return false
+	}
+	for _, character := range value {
+		if !strconv.IsPrint(character) {
+			return false
+		}
+	}
+	return true
 }
 
 // ambiguousKeyCreation reports a failed key-creation request without
@@ -217,9 +283,9 @@ func keyCreateRecovery(caller string, request CreateRequest) string {
 // interpolated — a response-body read failure can carry server-controlled
 // content — and API error bodies and redirect destinations are omitted
 // because they can echo a newly issued credential.
-func ambiguousKeyCreation(err error, caller string, request CreateRequest) error {
+func ambiguousKeyCreation(err error, caller string, request CreateRequest, overlaps func(string) bool) error {
 	return fmt.Errorf("key creation outcome could not be confirmed: %s: the mutation may or may not have been applied; %s",
-		mutationFailureDetail(err), keyCreateRecovery(caller, request))
+		mutationFailureDetail(err), keyCreateRecovery(caller, request, overlaps))
 }
 
 // mutationFailureDetail classifies a failed mutation request into a closed

@@ -216,6 +216,141 @@ func TestKeysCreateCommandOutputFailure(t *testing.T) {
 	}
 }
 
+func TestKeysCreateCommandProtectsConfiguredCredentials(t *testing.T) {
+	const effective = "synthetic-effective-token"
+	const ambient = "synthetic-ambient-token"
+	for _, tc := range []struct {
+		name, wantUser string
+		global, local  []string
+	}{
+		{
+			name: "ambient reused as name after override", wantUser: "alice",
+			global: []string{"--token", effective, "--username", "alice", "--groups", "GE"},
+			local:  []string{"--name", ambient},
+		},
+		{
+			name: "ambient reused as caller after empty override", wantUser: ambient,
+			global: []string{"--token", "", "--username", ambient, "--groups", "GE"},
+			local:  []string{"--name", "safe-key"},
+		},
+		{
+			name: "both configured credentials reused", wantUser: ambient,
+			global: []string{"--token", effective, "--username", ambient, "--groups", "GE"},
+			local:  []string{"--name", effective},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ENMAAS_TOKEN", ambient)
+			var requests atomic.Int32
+			var authorization, username string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				authorization = r.Header.Get("Authorization")
+				username = r.Header.Get("X-MaaS-Username")
+				http.Error(w, "upstream-body", http.StatusBadGateway)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			args := append([]string{"--server", server.URL}, tc.global...)
+			args = append(args, "keys", "create")
+			args = append(args, tc.local...)
+			command.SetArgs(args)
+			err := command.Execute()
+			if err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
+				t.Fatalf("Execute() error = %v, want the ambiguous failure", err)
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("requests = %d, want one", requests.Load())
+			}
+			if authorization != "" || username != tc.wantUser {
+				t.Errorf("request headers changed: authorization=%q username=%q", authorization, username)
+			}
+			diagnostic := err.Error() + stderr.String()
+			for _, secret := range []string{effective, ambient} {
+				if strings.Contains(diagnostic, secret) {
+					t.Errorf("diagnostic exposed %q: %v", secret, err)
+				}
+			}
+		})
+	}
+}
+
+func TestKeysCreateCommandOutputFailureGuardsConfiguredCredentials(t *testing.T) {
+	const effective = "synthetic-effective-token"
+	const ambient = "synthetic-ambient-token"
+	const key = "synthetic-one-time-output-key"
+	const confirmed = "API key creation was confirmed, but credential delivery failed. "
+	const recentKeys = "Reconcile the caller's recent keys, including ephemeral keys, before retrying."
+	const safeID = "Reconcile key ID \"fixture-id\" before retrying."
+	sinkFailure := fmt.Errorf("synthetic writer detail containing %s", key)
+	for _, tc := range []struct {
+		name, flagToken, envToken, id, guidance string
+	}{
+		{"effective token in returned ID", effective, ambient, effective, recentKeys},
+		{"ambient token in returned ID", effective, ambient, ambient, recentKeys},
+		{"quoted ID overlaps configured quote", `"`, "", "fixture-id", recentKeys},
+		{"returned ID contains issued key", effective, ambient, "id-" + key, recentKeys},
+		{"safe returned ID preserved", effective, ambient, "fixture-id", safeID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ENMAAS_TOKEN", tc.envToken)
+			var requests atomic.Int32
+			var authorization string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				authorization = r.Header.Get("Authorization")
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"id":%q,"key":%q}`, tc.id, key)
+			}))
+			defer server.Close()
+			stdout := &limitedKeyOutput{limit: 0, failure: sinkFailure}
+			var stderr bytes.Buffer
+			command := cli.NewRootCommand(stdout, &stderr)
+			command.SetArgs([]string{"--server", server.URL, "--token", tc.flagToken, "--username", "alice", "--groups", "GE", "--json", "keys", "create", "--name", "dev"})
+			err := command.Execute()
+			if err == nil || err.Error() != confirmed+tc.guidance {
+				t.Fatalf("Execute() error = %v, want %q", err, confirmed+tc.guidance)
+			}
+			if requests.Load() != 1 || authorization != "" {
+				t.Errorf("requests=%d authorization=%q, want one request with no bearer", requests.Load(), authorization)
+			}
+			diagnostic := err.Error() + stderr.String()
+			for _, secret := range []string{tc.flagToken, tc.envToken, key, sinkFailure.Error()} {
+				if secret != "" && strings.Contains(diagnostic, secret) {
+					t.Errorf("diagnostic exposed %q: %v", secret, err)
+				}
+			}
+		})
+	}
+}
+
+func TestKeysCreateCommandEscapesNonPrintableCaller(t *testing.T) {
+	const token = "synthetic-effective-token"
+	caller := "alice\x01bob"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream-body", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommand(&stdout, &stderr)
+	command.SetArgs([]string{"--server", server.URL, "--token", token, "--username", caller, "--groups", "GE", "keys", "create", "--name", "safe-key"})
+	err := command.Execute()
+	if err == nil {
+		t.Fatal("Execute() error = nil, want the ambiguous failure")
+	}
+	diagnostic := err.Error() + stderr.String()
+	if strings.ContainsRune(diagnostic, '\x01') {
+		t.Error("diagnostic rendered a raw control character")
+	}
+	if !strings.Contains(diagnostic, `\x01`) {
+		t.Errorf("diagnostic did not escape the control character: %q", diagnostic)
+	}
+	if !strings.Contains(diagnostic, `"safe-key"`) || strings.Contains(diagnostic, token) {
+		t.Errorf("diagnostic lost safe guidance or exposed the token: %q", diagnostic)
+	}
+}
+
 // TestKeysCreateCommandConfirmsMutation verifies that key creation success
 // is confirmed by the verified MaaS response contract: the created record
 // must carry a safe non-empty identifier and the one-time key value, and

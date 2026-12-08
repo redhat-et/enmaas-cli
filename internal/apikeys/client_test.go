@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rcook/enmaas-cli/internal/apikeys"
 	"github.com/rcook/enmaas-cli/internal/httpapi"
@@ -408,5 +409,195 @@ func TestExactKeyDiagnosticsOmitIdentifier(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCreateDiagnosticsGuardCredentialOverlap(t *testing.T) {
+	const marker = "synthetic-8f1a-bearer-marker"
+	// A credential with two backslashes equals the quoted form of a name or
+	// caller with one backslash, so the raw checks alone would miss it.
+	const quotedCredential = `synthetic\\marker`
+	const quotedIdentifier = `synthetic\marker`
+	for _, tc := range []struct {
+		name, token, caller, keyName string
+		ephemeral                    bool
+		wantContains, wantAbsent     []string
+	}{
+		{
+			name: "credential reused as key name", token: marker, caller: "alice", keyName: marker,
+			wantContains: []string{"for alice", "exact requested key name"},
+			wantAbsent:   []string{marker, strconv.Quote(marker)},
+		},
+		{
+			name: "credential overlaps quoted key name", token: quotedCredential, caller: "alice", keyName: quotedIdentifier,
+			wantContains: []string{"for alice", "exact requested key name"},
+			wantAbsent:   []string{quotedCredential, strconv.Quote(quotedIdentifier)},
+		},
+		{
+			name: "credential reused as username", token: marker, caller: marker, keyName: "safe-key",
+			wantContains: []string{"the caller's keys", `"safe-key"`},
+			wantAbsent:   []string{marker, "for " + marker},
+		},
+		{
+			name: "credential overlaps quoted username", token: quotedCredential, caller: quotedIdentifier, keyName: "safe-key",
+			wantContains: []string{"the caller's keys", `"safe-key"`},
+			wantAbsent:   []string{quotedCredential, "for " + quotedIdentifier},
+		},
+		{
+			name: "ephemeral caller reuse", token: marker, caller: marker, ephemeral: true,
+			wantContains: []string{"ephemeral entries", "the caller's recent keys"},
+			wantAbsent:   []string{marker, "for " + marker},
+		},
+		{
+			name: "safe identifiers preserved", token: marker, caller: "alice", keyName: "safe-key",
+			wantContains: []string{"for alice", `"safe-key"`},
+			wantAbsent:   []string{marker},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const upstreamBody = "upstream-secret-body"
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/api-keys" {
+					t.Errorf("request = %s %s", r.Method, r.URL.Path)
+				}
+				http.Error(w, upstreamBody, http.StatusBadGateway)
+			}))
+			defer server.Close()
+			client := apikeys.New(httpapi.New(server.URL, "", time.Second), apikeys.Identity{
+				Username: tc.caller,
+				Groups:   []string{"GE"},
+			})
+			_, err := client.Create(context.Background(), apikeys.CreateRequest{Name: tc.keyName, Ephemeral: tc.ephemeral}, tc.token)
+			if err == nil {
+				t.Fatal("Create() error = nil, want the ambiguous failure")
+			}
+			if requests != 1 {
+				t.Fatalf("requests = %d, want exactly one with no retry", requests)
+			}
+			message := err.Error()
+			for _, want := range tc.wantContains {
+				if !strings.Contains(message, want) {
+					t.Errorf("diagnostic missing %q: %v", want, err)
+				}
+			}
+			for _, secret := range append(tc.wantAbsent, upstreamBody) {
+				if secret != "" && strings.Contains(message, secret) {
+					t.Errorf("diagnostic exposed %q: %v", secret, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCreateDiagnosticsProtectAllConfiguredCredentials(t *testing.T) {
+	const effective = "synthetic-effective-token"
+	const ambient = "synthetic-ambient-token"
+	for _, tc := range []struct {
+		name, caller, keyName string
+		ephemeral             bool
+	}{
+		{name: "ambient reused as name", caller: "alice", keyName: ambient},
+		{name: "effective reused as name", caller: "alice", keyName: effective},
+		{name: "ambient reused as caller", caller: ambient, keyName: "safe-key"},
+		{name: "effective reused as caller", caller: effective, keyName: "safe-key"},
+		{name: "both reused", caller: ambient, keyName: effective},
+		{name: "ephemeral ambient caller", caller: ambient, ephemeral: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "upstream-body", http.StatusBadGateway)
+			}))
+			defer server.Close()
+			client := apikeys.New(httpapi.New(server.URL, "", time.Second), apikeys.Identity{Username: tc.caller, Groups: []string{"GE"}})
+			_, err := client.Create(context.Background(), apikeys.CreateRequest{Name: tc.keyName, Ephemeral: tc.ephemeral}, effective, ambient)
+			if err == nil {
+				t.Fatal("Create() error = nil, want the ambiguous failure")
+			}
+			for _, secret := range []string{effective, ambient, "upstream-body"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("diagnostic exposed %q: %v", secret, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCreateDiagnosticEscapesNonPrintableCaller(t *testing.T) {
+	const token = "synthetic-effective-token"
+	const caller = "alice\x01bob"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream-body", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	client := apikeys.New(httpapi.New(server.URL, "", time.Second), apikeys.Identity{Username: caller, Groups: []string{"GE"}})
+	_, err := client.Create(context.Background(), apikeys.CreateRequest{Name: "safe-key"}, token)
+	if err == nil {
+		t.Fatal("Create() error = nil, want the ambiguous failure")
+	}
+	message := err.Error()
+	if strings.Contains(message, caller) || strings.ContainsRune(message, '\x01') {
+		t.Errorf("diagnostic rendered a raw control character: %q", message)
+	}
+	if !strings.Contains(message, `\x01`) {
+		t.Errorf("diagnostic did not escape the control character: %q", message)
+	}
+	if !strings.Contains(message, `"safe-key"`) || strings.Contains(message, token) {
+		t.Errorf("diagnostic lost safe guidance or exposed the token: %q", message)
+	}
+}
+
+func TestCreateDiagnosticEscapesNonBreakingSpaceCaller(t *testing.T) {
+	const token = "synthetic-effective-token"
+	const caller = "alice\u00a0bob"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream-body", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	client := apikeys.New(httpapi.New(server.URL, "", time.Second), apikeys.Identity{Username: caller, Groups: []string{"GE"}})
+	_, err := client.Create(context.Background(), apikeys.CreateRequest{Name: "safe-key"}, token)
+	if err == nil {
+		t.Fatal("Create() error = nil, want the ambiguous failure")
+	}
+	message := err.Error()
+	if !utf8.ValidString(message) {
+		t.Error("diagnostic is not valid UTF-8")
+	}
+	if strings.ContainsRune(message, '\u00a0') {
+		t.Errorf("diagnostic rendered a literal non-breaking space: %q", message)
+	}
+	if !strings.Contains(message, `\u00a0`) {
+		t.Errorf("diagnostic did not escape the non-breaking space: %q", message)
+	}
+	if !strings.Contains(message, `"safe-key"`) || strings.Contains(message, token) {
+		t.Errorf("diagnostic lost safe guidance or exposed the token: %q", message)
+	}
+}
+
+func TestCreateDiagnosticEscapesInvalidUTF8Caller(t *testing.T) {
+	const token = "synthetic-effective-token"
+	const caller = "alice\xffbob"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream-body", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	client := apikeys.New(httpapi.New(server.URL, "", time.Second), apikeys.Identity{Username: caller, Groups: []string{"GE"}})
+	_, err := client.Create(context.Background(), apikeys.CreateRequest{Name: "safe-key"}, token)
+	if err == nil {
+		t.Fatal("Create() error = nil, want the ambiguous failure")
+	}
+	message := err.Error()
+	if !utf8.ValidString(message) {
+		t.Error("diagnostic is not valid UTF-8")
+	}
+	if strings.Contains(message, string([]byte{0xff})) {
+		t.Errorf("diagnostic rendered an invalid UTF-8 byte: %q", message)
+	}
+	if !strings.Contains(message, `\xff`) {
+		t.Errorf("diagnostic did not escape the invalid byte: %q", message)
+	}
+	if !strings.Contains(message, `"safe-key"`) || strings.Contains(message, token) {
+		t.Errorf("diagnostic lost safe guidance or exposed the token: %q", message)
 	}
 }
