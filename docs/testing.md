@@ -45,6 +45,115 @@ same fixture with the offline functional selector above, run `make build`
 first and set `ENMAAS_BIN="$PWD/dist/enmaas"` for the test command. Both
 paths use a loopback TLS listener and synthetic key files.
 
+## Automated CI checks
+
+The `CI` workflow keeps the existing `Test` job and adds coverage without a
+second workflow or test framework. The job runs on pull requests, pushes to
+`main` and `candidate-ci/**`, and manual dispatch. Module integrity, `go vet`
+and `make test-all` run on every event with the pinned Go 1.26.11 toolchain
+and `GOFLAGS=-mod=readonly`. Candidate and publisher build environments are
+unchanged.
+
+Module integrity runs before vet:
+
+```sh
+export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+test "$(go env GOVERSION)" = go1.26.11
+go mod download
+go mod verify
+git diff --exit-code HEAD -- go.mod go.sum
+```
+
+The tracked module files are checked again after the functional suites, so a
+test that edits `go.mod` or `go.sum` fails the job. Normal Go checksum
+database behavior is preserved.
+
+On pull requests and pushes to `main` only, the job runs all seven existing
+offline functional groups against the executable already built by
+`make test-all`:
+
+```sh
+ENMAAS_BIN="$PWD/dist/enmaas" go test -json -tags functional ./tests \
+  -run '^TestFunctionalOffline' -count=1
+```
+
+The job pipes the JSON stream through `jq` and requires all seven mandatory
+groups to report `pass`: `TestFunctionalOfflineTargetBinding`,
+`TestFunctionalOfflineCredentials`, `TestFunctionalOfflineHealthContract`,
+`TestFunctionalOfflineReadOnly`, `TestFunctionalOfflineForward`,
+`TestFunctionalOfflineLifecycle` and `TestFunctionalOfflineGatewayCatalog`.
+A missing, renamed, skipped or failing group fails the job. Additional future
+`TestFunctionalOffline*` groups also run. The selector excludes
+`TestFunctionalCLI` and every live harness. These groups use loopback and
+synthetic fixtures; no live EnMaaS deployment or credential is required.
+Candidate and manual events keep their previous scope and skip this step.
+
+The mocked Kind suite is also limited to pull requests and `main` pushes and
+runs when a relevant dependency path changed, or whenever the comparison is
+uncertain:
+
+- `scripts/ci/`
+- `.github/workflows/`
+- `.github/actions/`
+- `Makefile`
+- `go.mod`, `go.sum`
+
+The decision compares the exact tested checkout with the pull-request base or
+the main-push `before` SHA using a Git diff (no GitHub file-list cap and no
+workflow-level path filter). Renames and deletions are detected with
+`--no-renames`. Missing commit objects, mismatched event data, a zero or
+unavailable previous SHA, a checkout that differs from the tested SHA, or any
+Git error defaults to **running** the suite. The workflow checks out depth 2;
+a multi-commit push whose `before` object is unavailable therefore runs the
+suite rather than risking a false skip. The step has a five-minute bound.
+
+```sh
+python3 scripts/ci/test-enmaas-kind-smoke.py -v
+```
+
+This mocked suite uses local command doubles and seven failure-oriented cases;
+it does not create a cluster or require credentials. It is distinct from the
+opt-in actual Kind deployment smoke described below. Candidate and manual
+events never run the mocked suite.
+
+### Native Linux ARM64
+
+The parallel `Linux ARM64 compatibility` job runs on `ubuntu-24.04-arm` for
+pull requests only, so it does not add time to the main-push, candidate or
+manual paths. It uses the same
+pinned checkout and setup-go actions, inherits the workflow's read-only
+permissions, disables checkout credential persistence, and has a five-minute
+timeout. It selects Go 1.26.11 with `GOTOOLCHAIN=local` and
+`GOFLAGS=-mod=readonly`.
+
+The job requires a native `Linux:aarch64` host, Go targeting `linux/arm64` and
+`go1.26.11`, then runs `go test ./internal/...` and builds `dist/enmaas` once
+with `make build`. It confirms the executable exists, asserts that `file`
+reports `ARM aarch64` and that the embedded metadata reports `GOOS=linux` and
+`GOARCH=arm64`, then confirms `TestCompiledCLI` is present before running the
+existing compiled selector against that exact path:
+
+```sh
+ENMAAS_BIN="$PWD/dist/enmaas" go test -tags compiled ./tests \
+  -run '^TestCompiledCLI$' -count=1 -v
+```
+
+A missing or non-executable binary fails the executable check. A
+wrong-architecture binary fails the `ARM aarch64`, `GOOS` or `GOARCH`
+assertions. A renamed or missing selector fails the presence check before the
+compiled tests run. Neither a missing nor an incompatible executable can
+produce a false pass. The job checks `go.mod`/`go.sum` after the tests. It does
+not repeat vet, the tagged offline functional suites, mocked Kind, candidate
+packaging or publication; those remain in the AMD64 Test and package jobs.
+
+The target runtime is roughly one to two runner minutes, bounded at five.
+Hosted timing and ARM64 runner scheduling remain unverified until an authorised
+hosted run. When it runs on a native ARM64 runner, the lane is designed to
+establish source and executable compatibility for the exact revision; it does
+not qualify ARM64 container images, versioned candidate transfer, macOS or
+backend deployment. A local macOS ARM64 build, Linux ARM64 cross-compilation
+or simulated workflow run is not native Linux ARM64 qualification.
+
 ## Verify an exact candidate executable
 
 Build and check the checksum manifest using the
@@ -91,7 +200,16 @@ scope. Use the approved OpenShift runbook for platform qualification.
 
 Run `python3 scripts/ci/test-enmaas-kind-smoke.py` with Bash and jq for the
 offline failure checks. These fixtures exercise the script without creating
-a cluster. The packet-filter check runs inside the opted-in AMD64 job.
+a cluster. PRs and main pushes run them automatically when a Kind dependency
+path changes or the path comparison is uncertain, as described in
+[Automated CI checks](#automated-ci-checks). The packet-filter check runs
+inside the opted-in AMD64 job.
+
+Native Linux ARM64 execution is configured in the pull-request-only job
+described in [Automated CI checks](#automated-ci-checks), but it has not run on
+a native hosted runner. Hosted scheduling and native qualification remain
+pending. The versioned candidates are still built and inspected on AMD64; exact
+ARM64 candidate artifact execution is not covered.
 
 ## Live verification boundaries
 
