@@ -21,6 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Keep the established Test check name for Linux AMD64 and candidate checks.
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -38,11 +39,6 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-          # The mocked Kind path decision compares the tested checkout with
-          # the PR base or the main-push before SHA. Depth 2 supplies the
-          # merge parents or the previous main commit; unavailable objects
-          # fail safe to running the fixtures.
-          fetch-depth: 2
 
       - name: Set up Go
         uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
@@ -50,8 +46,12 @@ jobs:
           go-version: '1.26.11'
           cache: true
 
-      - name: Verify Go toolchain
+      - name: Verify native Linux AMD64 and Go toolchain
         run: |
+          host="$(uname -s):$(uname -m)"
+          test "$host" = "Linux:x86_64" || { echo "unexpected host: $host"; exit 1; }
+          target="$(go env GOOS)/$(go env GOARCH)"
+          test "$target" = "linux/amd64" || { echo "unexpected Go target: $target"; exit 1; }
           test "$(go env GOVERSION)" = "go1.26.11" || { echo "unexpected toolchain: $(go env GOVERSION)"; exit 1; }
           go version
 
@@ -71,129 +71,19 @@ jobs:
           GOFLAGS: -mod=readonly
         run: go vet ./...
 
-      - name: Run all local tests
+      - name: Run Linux AMD64 unit and compiled CLI tests
         env:
           GOFLAGS: -mod=readonly
+          ENMAAS_BIN: ${{ github.workspace }}/dist/enmaas
         run: make test-all
 
-      # The seven offline functional groups run against the executable built
-      # by `make test-all`. The JSON assertion requires every mandatory group
-      # to report a pass; a missing, renamed or skipped group fails the job.
-      # Live harnesses (TestFunctionalCLI and the opt-in platform suites) are
-      # excluded by the selector. Candidate and manual events retain their
-      # existing scope and skip this step.
-      - name: Run offline functional suites
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -eo pipefail
-          command -v jq >/dev/null || { echo "jq is required"; exit 1; }
-          binary="$PWD/dist/enmaas"
-          test -f "$binary" || { echo "missing compiled binary: $binary"; exit 1; }
-          test -x "$binary" || { echo "compiled binary is not executable: $binary"; exit 1; }
-          results="$(mktemp "$RUNNER_TEMP/enmaas-functional.XXXXXXXX")"
-          trap 'rm -f -- "$results"' EXIT
-          ENMAAS_BIN="$binary" go test -json -tags functional ./tests \
-            -run '^TestFunctionalOffline' -count=1 | tee "$results"
-          jq -se '
-            [
-              "TestFunctionalOfflineTargetBinding",
-              "TestFunctionalOfflineCredentials",
-              "TestFunctionalOfflineHealthContract",
-              "TestFunctionalOfflineReadOnly",
-              "TestFunctionalOfflineForward",
-              "TestFunctionalOfflineLifecycle",
-              "TestFunctionalOfflineGatewayCatalog"
-            ] - [ .[] | select(.Action == "pass" and .Test != null) | .Test ]
-            == []
-          ' "$results"
-          git diff --exit-code HEAD -- go.mod go.sum
-
-      # The mocked Kind suite is expensive, so it runs only when a relevant
-      # dependency path could have changed. The decision defaults to running;
-      # it skips only after Git proves the tested checkout is irrelevant to
-      # scripts/ci, workflow/action definitions, the Makefile and module
-      # inputs. Missing objects, mismatched event data, a zero or unavailable
-      # main-push before SHA, or any Git error keeps the suite enabled.
-      - name: Decide whether mocked Kind fixtures apply
-        id: kind-path-decision
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          TESTED_SHA: ${{ github.sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -uo pipefail
-          run=true
-          fail_safe() {
-            echo "Mocked Kind fixtures: $1; running the suite." >&2
-            run=true
-          }
-          compare_paths=(scripts/ci/ .github/workflows/ .github/actions/ Makefile go.mod go.sum)
-          tested="$(git rev-parse HEAD 2>/dev/null || true)"
-          case "$EVENT_NAME" in
-            pull_request)
-              if [[ -z "${TESTED_SHA:-}" || -z "${PR_BASE_SHA:-}" || -z "${PR_HEAD_SHA:-}" ]]; then
-                fail_safe "pull-request event data is incomplete"
-              elif [[ "$tested" != "$TESTED_SHA" ]]; then
-                fail_safe "checkout HEAD does not match the tested SHA"
-              elif ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null \
-                || ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
-                fail_safe "pull-request commit objects are unavailable"
-              elif [[ "$(git rev-parse HEAD^1 2>/dev/null || true)" != "$PR_BASE_SHA" \
-                || "$(git rev-parse HEAD^2 2>/dev/null || true)" != "$PR_HEAD_SHA" ]]; then
-                fail_safe "checkout parents do not match the pull-request event"
-              else
-                status=0
-                git diff --quiet --no-ext-diff --no-renames \
-                  "$PR_BASE_SHA" "$tested" -- "${compare_paths[@]}" || status=$?
-                case "$status" in
-                  0) run=false ;;
-                  1) echo "Relevant Kind dependency changes detected." >&2 ;;
-                  *) fail_safe "Git comparison failed with status $status" ;;
-                esac
-              fi
-              ;;
-            push)
-              if [[ -z "${PUSH_BEFORE_SHA:-}" \
-                || "$PUSH_BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
-                fail_safe "main-push before SHA is missing or all-zero"
-              elif [[ "$tested" != "${TESTED_SHA:-}" ]]; then
-                fail_safe "checkout HEAD does not match the tested SHA"
-              elif ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
-                fail_safe "main-push before commit is unavailable"
-              else
-                status=0
-                git diff --quiet --no-ext-diff --no-renames \
-                  "$PUSH_BEFORE_SHA" "$tested" -- "${compare_paths[@]}" || status=$?
-                case "$status" in
-                  0) run=false ;;
-                  1) echo "Relevant Kind dependency changes detected." >&2 ;;
-                  *) fail_safe "Git comparison failed with status $status" ;;
-                esac
-              fi
-              ;;
-            *)
-              fail_safe "event is not eligible for a skip decision"
-              ;;
-          esac
-          printf 'run_kind_fixtures=%s\n' "$run" >> "$GITHUB_OUTPUT"
-
-      - name: Run mocked Kind regression suite
-        if: (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.kind-path-decision.outputs.run_kind_fixtures != 'false'
-        timeout-minutes: 5
-        run: python3 scripts/ci/test-enmaas-kind-smoke.py -v
+      - name: Verify tracked module files are unchanged
+        run: git diff --exit-code HEAD -- go.mod go.sum
 
       # Candidate verification path. Runs only on explicit candidate
       # events: a manual workflow_dispatch, or a push to a branch under
-      # candidate-ci/**. Ordinary pull requests and pushes to main run the
-      # offline tests only. This is internal candidate verification, not a
-      # release: nothing is uploaded or published.
+      # candidate-ci/**. Keep candidate verification and opt-in Kind on the
+      # same runner so the smoke uses the exact binary from the verified manifest.
       - name: Verify candidate source state
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/candidate-ci/')
         run: |
@@ -351,6 +241,149 @@ jobs:
           SMOKE_WORK: ${{ steps.smoke-workspace.outputs.path }}
         run: exec bash scripts/ci/enmaas-kind-smoke.sh cleanup
 
+  offline:
+    name: Offline functional tests
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version: '1.26.11'
+          cache: true
+
+      - name: Build the Linux AMD64 CLI for functional tests
+        run: |
+          test "$(go env GOVERSION)" = "go1.26.11" || { echo "unexpected toolchain: $(go env GOVERSION)"; exit 1; }
+          target="$(go env GOOS)/$(go env GOARCH)"
+          test "$target" = "linux/amd64" || { echo "unexpected Go target: $target"; exit 1; }
+          make build
+
+      - name: Run offline functional suites
+        shell: bash
+        run: |
+          set -eo pipefail
+          command -v jq >/dev/null || { echo "jq is required"; exit 1; }
+          binary="$PWD/dist/enmaas"
+          test -f "$binary" || { echo "missing compiled binary: $binary"; exit 1; }
+          test -x "$binary" || { echo "compiled binary is not executable: $binary"; exit 1; }
+          results="$(mktemp "$RUNNER_TEMP/enmaas-functional.XXXXXXXX")"
+          trap 'rm -f -- "$results"' EXIT
+          ENMAAS_BIN="$binary" go test -json -tags functional ./tests \
+            -run '^TestFunctionalOffline' -count=1 | tee "$results"
+          jq -se '
+            [
+              "TestFunctionalOfflineTargetBinding",
+              "TestFunctionalOfflineCredentials",
+              "TestFunctionalOfflineHealthContract",
+              "TestFunctionalOfflineReadOnly",
+              "TestFunctionalOfflineForward",
+              "TestFunctionalOfflineLifecycle",
+              "TestFunctionalOfflineGatewayCatalog"
+            ] - [ .[] | select(.Action == "pass" and .Test != null) | .Test ]
+            == []
+          ' "$results"
+          git diff --exit-code HEAD -- go.mod go.sum
+
+  kind-fixtures:
+    name: Mocked Kind regression
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          # Depth 2 supplies the PR merge parents or previous main commit.
+          fetch-depth: 2
+
+      # The mocked Kind suite is expensive, so it runs only when a relevant
+      # dependency path could have changed. The decision defaults to running;
+      # it skips only after Git proves the tested checkout is irrelevant to
+      # scripts/ci, workflow/action definitions, the Makefile and module
+      # inputs. Missing objects, mismatched event data, a zero or unavailable
+      # main-push before SHA, or any Git error keeps the suite enabled.
+      - name: Decide whether mocked Kind fixtures apply
+        id: kind-path-decision
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TESTED_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          run=true
+          fail_safe() {
+            echo "Mocked Kind fixtures: $1; running the suite." >&2
+            run=true
+          }
+          compare_paths=(scripts/ci/ .github/workflows/ .github/actions/ Makefile go.mod go.sum)
+          tested="$(git rev-parse HEAD 2>/dev/null || true)"
+          case "$EVENT_NAME" in
+            pull_request)
+              if [[ -z "${TESTED_SHA:-}" || -z "${PR_BASE_SHA:-}" || -z "${PR_HEAD_SHA:-}" ]]; then
+                fail_safe "pull-request event data is incomplete"
+              elif [[ "$tested" != "$TESTED_SHA" ]]; then
+                fail_safe "checkout HEAD does not match the tested SHA"
+              elif ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null \
+                || ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+                fail_safe "pull-request commit objects are unavailable"
+              elif [[ "$(git rev-parse HEAD^1 2>/dev/null || true)" != "$PR_BASE_SHA" \
+                || "$(git rev-parse HEAD^2 2>/dev/null || true)" != "$PR_HEAD_SHA" ]]; then
+                fail_safe "checkout parents do not match the pull-request event"
+              else
+                status=0
+                git diff --quiet --no-ext-diff --no-renames \
+                  "$PR_BASE_SHA" "$tested" -- "${compare_paths[@]}" || status=$?
+                case "$status" in
+                  0) run=false ;;
+                  1) echo "Relevant Kind dependency changes detected." >&2 ;;
+                  *) fail_safe "Git comparison failed with status $status" ;;
+                esac
+              fi
+              ;;
+            push)
+              if [[ -z "${PUSH_BEFORE_SHA:-}" \
+                || "$PUSH_BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+                fail_safe "main-push before SHA is missing or all-zero"
+              elif [[ "$tested" != "${TESTED_SHA:-}" ]]; then
+                fail_safe "checkout HEAD does not match the tested SHA"
+              elif ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+                fail_safe "main-push before commit is unavailable"
+              else
+                status=0
+                git diff --quiet --no-ext-diff --no-renames \
+                  "$PUSH_BEFORE_SHA" "$tested" -- "${compare_paths[@]}" || status=$?
+                case "$status" in
+                  0) run=false ;;
+                  1) echo "Relevant Kind dependency changes detected." >&2 ;;
+                  *) fail_safe "Git comparison failed with status $status" ;;
+                esac
+              fi
+              ;;
+            *)
+              fail_safe "event is not eligible for a skip decision"
+              ;;
+          esac
+          printf 'run_kind_fixtures=%s\n' "$run" >> "$GITHUB_OUTPUT"
+
+      - name: Run mocked Kind regression suite
+        if: steps.kind-path-decision.outputs.run_kind_fixtures != 'false'
+        timeout-minutes: 5
+        run: python3 scripts/ci/test-enmaas-kind-smoke.py -v
+
   # Native Linux ARM64 compatibility lane. PR-only, parallel with AMD64 Test.
   # When run on a native ARM64 host it is designed to prove the checked-out
   # revision builds and its compiled CLI tests pass; it does not repeat AMD64
@@ -412,7 +445,9 @@ jobs:
 
   package:
     name: Publish CLI container image
-    needs: test
+    # On main all three jobs must succeed. A proven irrelevant delta skips
+    # the mocked suite within its job, so its successful decision still counts.
+    needs: [test, offline, kind-fixtures]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
