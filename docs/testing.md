@@ -1,7 +1,8 @@
 # EnMaaS CLI Testing Guide
 
-Run the offline suites on Go **1.25.1** and the CI-pinned **1.26.11** for
-hardening qualification.
+The module requires Go 1.23. Hosted CI pins Go 1.26.11 for its Go jobs.
+Use that version to reproduce CI, or the local Go toolchain for routine
+offline checks.
 
 ## Offline developer checks
 
@@ -47,18 +48,23 @@ paths use a loopback TLS listener and synthetic key files.
 
 ## Automated CI checks
 
-The `CI` workflow keeps the established `Test` check name for the Linux AMD64
-job. It runs on pull requests, pushes to `main` and `candidate-ci/**`, and
-manual dispatch. It verifies the native Linux AMD64 host and Go target, then
-checks module integrity, runs `go vet` and runs `make test-all` with pinned
-Go 1.26.11 and `GOFLAGS=-mod=readonly`. The compiled CLI suite uses
-`dist/enmaas` built by that same Make target.
+The [CI workflow](../.github/workflows/ci.yml) runs native Linux AMD64
+`Test` on pull requests, pushes to `main` or `candidate-ci/**`, and
+manual dispatch. It verifies the native host and Go target, checks module
+integrity, runs `go vet ./...` and runs `make test-all`.
 
-`Offline functional tests` and `Mocked Kind regression` run in parallel with
-`Test` on pull requests and pushes to `main`. The two opt-in candidate and
-actual Kind paths share the `Test` runner and its verified candidate binaries.
+| Check | When it runs |
+|---|---|
+| Offline functional tests | Pull requests and `main` pushes. Builds a local binary and requires all seven named `TestFunctionalOffline` groups to pass. |
+| Mocked Kind regression | Pull requests and `main` pushes. Runs the fixtures when a dependency path changed or the comparison cannot prove the paths unchanged. |
+| Linux ARM64 compatibility | Pull requests only. Runs internal tests and the compiled suite on the exact checkout-built ARM64 binary. |
+| Candidate binaries | Manual dispatch and `candidate-ci/**` pushes. Builds and checksums Linux AMD64 and ARM64, inspects both artifacts and tests the exact AMD64 candidate. |
+| Live Kind smoke | Manual dispatch with `integration_smoke` enabled. |
+| CLI container publication | `main` pushes only, after `Test`, offline functional and mocked Kind jobs succeed, with GHCR access for the workflow's package-write `GITHUB_TOKEN`. |
 
-Module integrity runs before vet:
+Go test jobs use `GOTOOLCHAIN=local` and `GOFLAGS=-mod=readonly` for their
+pinned test steps and check that the tracked module files are unchanged.
+To reproduce the AMD64 module checks on the same Go version:
 
 ```sh
 export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
@@ -68,107 +74,50 @@ go mod verify
 git diff --exit-code HEAD -- go.mod go.sum
 ```
 
-Each Go test job checks that its tracked module files are unchanged. Normal
-Go checksum database behavior is preserved.
-
 ### Offline functional tests
 
-The separate Linux AMD64 job builds from the same event checkout and tests
-its own `dist/enmaas`. It uses the existing build target and Go cache so it
-can start in parallel without an artifact upload or download. Run the same
-tests locally after `make build`:
+After `make build`, use the same selector as CI with the exact binary:
 
 ```sh
 ENMAAS_BIN="$PWD/dist/enmaas" go test -json -tags functional ./tests \
   -run '^TestFunctionalOffline' -count=1
 ```
 
-The job pipes the JSON stream through `jq` and requires all seven mandatory
-groups to report `pass`: `TestFunctionalOfflineTargetBinding`,
-`TestFunctionalOfflineCredentials`, `TestFunctionalOfflineHealthContract`,
-`TestFunctionalOfflineReadOnly`, `TestFunctionalOfflineForward`,
-`TestFunctionalOfflineLifecycle` and `TestFunctionalOfflineGatewayCatalog`.
-A missing, renamed, skipped or failing group fails the job. Additional future
-`TestFunctionalOffline*` groups also run. The selector excludes
-`TestFunctionalCLI` and every live harness. These groups use loopback and
-synthetic fixtures; no live EnMaaS deployment or credential is required.
-Candidate-branch pushes and manual dispatches skip this job.
+The seven required groups cover target binding, credentials, health,
+read-only commands, forwarding, lifecycle and authenticated gateway
+discovery. CI fails on a missing, skipped or failing required group.
+The selector uses synthetic loopback fixtures and excludes the live harness.
 
 ### Mocked Kind regression
 
-The job runs a checkout and path decision for pull requests and `main` pushes.
-It executes the suite when a relevant dependency path changed or the
-comparison is uncertain:
+The dependency paths are `scripts/ci/`, `.github/workflows/`,
+`.github/actions/`, `Makefile`, `go.mod` and `go.sum`. The job compares
+the tested checkout with the PR base or previous main SHA. Missing objects
+and Git failures run the fixtures. For a proven unrelated change, the
+job succeeds with the fixture step skipped.
 
-- `scripts/ci/`
-- `.github/workflows/`
-- `.github/actions/`
-- `Makefile`
-- `go.mod`, `go.sum`
-
-The decision compares the exact tested checkout with the pull-request base or
-the main-push `before` SHA using a Git diff (no GitHub file-list cap and no
-workflow-level path filter). Renames and deletions are detected with
-`--no-renames`. Missing commit objects, mismatched event data, a zero or
-unavailable previous SHA, a checkout that differs from the tested SHA, or any
-Git error defaults to **running** the suite. The workflow checks out depth 2;
-a multi-commit push whose `before` object is unavailable therefore runs the
-suite rather than risking a false skip. The step has a five-minute bound.
+Run the fixtures locally with Python 3, Bash and jq:
 
 ```sh
 python3 scripts/ci/test-enmaas-kind-smoke.py -v
 ```
 
-This mocked suite uses local command doubles and seven failure-oriented cases;
-it does not create a cluster or require credentials. It is distinct from the
-opt-in actual Kind deployment smoke described below. Candidate and manual
-events never run the mocked suite. If Git proves a delta irrelevant, only the
-test step is skipped. The successful job records that the path gate passed.
-
-### Container publication and required checks
-
-Container publication runs only on pushes to `main`, after `Test`,
-`Offline functional tests` and `Mocked Kind regression` all succeed. ARM64 is
-a PR-only job. For branch protection, keep `Test` and consider requiring all
-three other PR validation checks after hosted verification. Publication and
-optional candidate or integration runs are outside the PR gates.
+The fixtures use local command doubles without a cluster or credentials.
 
 ### Native Linux ARM64
 
-The parallel `Linux ARM64 compatibility` job runs on `ubuntu-24.04-arm` for
-pull requests only, so it does not add time to the main-push, candidate or
-manual paths. It uses the same
-pinned checkout and setup-go actions, inherits the workflow's read-only
-permissions, disables checkout credential persistence, and has a five-minute
-timeout. It selects Go 1.26.11 with `GOTOOLCHAIN=local` and
-`GOFLAGS=-mod=readonly`.
-
-The job requires a native `Linux:aarch64` host, Go targeting `linux/arm64` and
-`go1.26.11`, then runs `go test ./internal/...` and builds `dist/enmaas` once
-with `make build`. It confirms the executable exists, asserts that `file`
-reports `ARM aarch64` and that the embedded metadata reports `GOOS=linux` and
-`GOARCH=arm64`, then confirms `TestCompiledCLI` is present before running the
-existing compiled selector against that exact path:
+The PR job verifies native `Linux:aarch64`, Go targeting `linux/arm64`,
+and the architecture and metadata of `dist/enmaas`. It requires the
+compiled suite to exist and binds execution to the built binary:
 
 ```sh
 ENMAAS_BIN="$PWD/dist/enmaas" go test -tags compiled ./tests \
   -run '^TestCompiledCLI$' -count=1 -v
 ```
 
-A missing or non-executable binary fails the executable check. A
-wrong-architecture binary fails the `ARM aarch64`, `GOOS` or `GOARCH`
-assertions. A renamed or missing selector fails the presence check before the
-compiled tests run. Neither a missing nor an incompatible executable can
-produce a false pass. The job checks `go.mod`/`go.sum` after the tests. It does
-not repeat vet, the tagged offline functional suites, mocked Kind, candidate
-packaging or publication. Those checks run in their corresponding AMD64 jobs.
-
-The five-minute bound includes checkout and setup. The original
-[hosted qualification run](https://github.com/redhat-et/enmaas-cli/actions/runs/47511554550)
-measured 42 seconds on a native Linux ARM64 runner. That run verifies source
-and executable compatibility for its checked-out revision. ARM64 container
-images, versioned candidate transfer, macOS and backend deployment have
-separate qualification scopes.
+On AMD64 CI, the versioned ARM64 candidate is cross-built and inspected.
+Execute that exact versioned artifact separately on an ARM64 host when
+qualifying it.
 
 ## Verify an exact candidate executable
 
@@ -191,39 +140,19 @@ binaries and wrong versions fail before tests run. The selector builds a
 temporary binary only when neither input is set. Record the candidate SHA,
 toolchain, test counts and explicit skips separately.
 
-## Opt-in EnMaaS kind smoke
+## Opt-in EnMaaS Kind smoke
 
-Run the **CI** workflow manually with `integration_smoke` enabled to test
-the exact Linux AMD64 candidate against a temporary kind deployment. The
-job installs the pinned EnMaaS chart and bundled PostgreSQL, runs the Helm
-connection test, and uses a loopback-only forward for CLI `health` and
-`ready`. The smoke checks the candidate against the digest from the build
-manifest and verifies each running container against its AMD64 image pin.
-Before loading the synthetic provider settings, it checks TCP/443 egress
-from a disposable pod to a private fixture. The fixture must respond before
-filtering, the reject counter for that pod and destination on TCP/443 must
-increase during the blocked connection, and the fixture must still respond
-from the node.
+Dispatch **CI** with `integration_smoke` enabled to test the exact Linux
+AMD64 candidate against a temporary Kind deployment. The job verifies the
+candidate and image pins, runs the Helm connection test, and checks CLI
+`health` and `ready` through a loopback forward. It verifies the private
+fixture egress block before adding synthetic provider settings.
 
-The final workflow step removes the owned cluster, Docker network and
-private workspace, and writes the local GitHub Actions job summary. Hosted
-acceptance requires a visible cleanup receipt on the GitHub Actions run
-summary. A forcibly terminated runner can prevent that step from running.
-Without the visible receipt, treat removal as unverified.
-
-The input defaults to false. Ordinary PR and push checks keep their existing
-scope. Use the approved OpenShift runbook for platform qualification.
-
-Run `python3 scripts/ci/test-enmaas-kind-smoke.py` with Bash and jq for the
-offline failure checks. These fixtures exercise the script without creating
-a cluster. PRs and main pushes run them automatically when a Kind dependency
-path changes or the path comparison is uncertain, as described in
-[Automated CI checks](#automated-ci-checks). The packet-filter check runs
-inside the opted-in AMD64 job.
-
-Native Linux ARM64 PR tests use their own checkout-built binary. The
-versioned ARM64 candidate is built and inspected on AMD64. Execution of that
-exact versioned ARM64 artifact remains separate from the native PR checks.
+The final step removes the owned cluster, Docker network and private
+workspace. Require the cleanup receipt in the GitHub Actions job summary.
+A forcibly terminated runner can leave cleanup unverified. The input
+defaults to false. OpenShift release qualification uses its own approved
+target and test profile.
 
 ## Live verification boundaries
 
@@ -235,7 +164,13 @@ belong to the profiles in the [capability matrix](capability-matrix.md).
 ### OpenShift
 
 `make functional` runs the OpenShift harness. `make upgrade-regression`
-uses the same live harness plus contract checks. Set
+uses the same live harness plus contract checks. Both targets are bound to
+the development cluster, namespace and admitted dashboard Route enforced
+by the harness. The lifecycle forward uses loopback HTTP for MaaS. Use
+the separately approved qualification procedure for a different project
+or to test certificate-verified MaaS HTTPS.
+
+For the supported development target, set
 `ENMAAS_FUNCTIONAL_CONTEXT`, `ENMAAS_FUNCTIONAL_NAMESPACE` and
 `ENMAAS_FUNCTIONAL_DASHBOARD` to the approved context, namespace and admitted
 HTTPS dashboard origin. The harness checks these against its supported

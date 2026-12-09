@@ -1,16 +1,15 @@
 # EnMaaS CLI
 
-`enmaas` is a Go command-line client for MaaS API keys and PriceTag account,
-usage, policy and quota APIs. It reads anonymous model catalogs on supported
-standalone gateways and authenticated model catalogs on Praxis gateways. The
-CLI covers API management across supported Podman and OpenShift profiles. Use
-the platform's deployment tooling for service installation and lifecycle
-operations.
+`enmaas` manages MaaS API keys and reads or manages PriceTag accounts, usage,
+policy and quotas. It reads the scoped PriceTag catalog, the authenticated
+Praxis catalog and, where configured, anonymous model inventory. Use the
+platform's deployment tools to install services and the gateway's inference
+API to invoke models.
 
 ## Install
 
-Build from the repository with Go 1.23 or newer. See the [testing guide](docs/testing.md)
-for qualification toolchains.
+Build from the repository with Go 1.23 or newer. The
+[testing guide](docs/testing.md) lists the toolchain pinned in CI.
 
 ```sh
 make build
@@ -44,44 +43,25 @@ enmaas --version
 
 For macOS, use the native source build. The Linux candidates are engineering
 artifacts. Release owners determine approved platforms, signing, provenance
-and publication. The [CI workflow](.github/workflows/ci.yml) separately configures
-container image publication on successful `main` pushes.
+and publication.
 
-## Use
+## Quick start
 
-Point `--server` at the approved endpoint for the command. For example,
-`health` checks the metering service and `models public` reads the gateway's
-configured public catalog.
+Use the approved service URL for each command. For HTTPS endpoints with a
+private CA, add `--ca-file` with the trusted CA bundle. Keep the recipient
+inference key in a file readable only by its owner.
 
 ```sh
 enmaas --server "$METERING_URL" health --json
-enmaas --server "$GATEWAY_ORIGIN" models public --json
+enmaas --server "$GATEWAY_ORIGIN" models gateway --key-file "$KEY_FILE" --json
 ```
 
-`users bulk-create --create-keys` mints each key through the partner user API,
-which selects its owner, groups and expiry and records it for revocation when
-the user is deactivated. Configure `PARTNER_USER_KEY_GROUP` and the MaaS
-connection on the metering service. Bulk creation needs only the metering
-`--server` and user-management `--token`; legacy `--maas-*` flags are accepted
-but deprecated and ignored. Use `keys create` for a separately managed key
-with an explicit lifetime.
+Use `models public` only with an origin that the deployment operator has
+configured for anonymous inventory.
 
-Use [models gateway](docs/cli-reference.md#enmaas-models-gateway) with an
-approved HTTPS origin and a recipient key file to read the authenticated
-Praxis catalog.
+- [CLI reference](docs/cli-reference.md) for command syntax, endpoints, and credential scopes.
+- [Capability matrix](docs/capability-matrix.md) for deployment prerequisites and verified profiles.
+- [Onboarding runbook](docs/onboarding.md) for issuance, credential delivery, and offboarding.
+- [Testing guide](docs/testing.md) for test commands, CI, and live-test boundaries.
 
-Use the [CLI reference](docs/cli-reference.md) for all 23 commands, credential
-selection, flags, environment variables and custom CA setup. See the
-[onboarding runbook](docs/onboarding.md) for managed user provisioning,
-credential delivery and recovery.
-
-## Qualification and development
-
-The [capability matrix](docs/capability-matrix.md) records which operations
-were verified on each profile and which release decisions are open. Engineering
-acceptance applies to the demonstrated scope. Dev Preview and Technology
-Preview delivery require approval of the exact release artifacts and deployment
-profiles.
-
-Run `make test-all` and `go vet ./...` for local verification. See the
-[testing guide](docs/testing.md) for exact-binary checks and live-test boundaries.
+Run `make test-all` and `go vet ./...` for local verification.

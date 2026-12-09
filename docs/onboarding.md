@@ -9,9 +9,10 @@ selected [deployment profile](capability-matrix.md) before onboarding anyone.
 
 Use the service endpoint and credential listed in the
 [CLI reference](cli-reference.md#authentication-and-servers). Keep managed
-issuance on approved private or authenticated operator interfaces. The
-qualified Mini public gateway limits the management routes and strips trusted
-identity and bearer headers from forwarded requests.
+issuance on approved private or authenticated operator interfaces. Use an
+approved private PriceTag endpoint for CLI bearer operations or the
+authorized dashboard session where the workflow supports it. Keep internal
+validation endpoints private.
 
 ### Partner-managed accounts
 
@@ -65,7 +66,7 @@ expected nonzero process status occurs.
 Usage and quota follow the canonical login. An empty usage result can be
 legitimate before inference. When qualifying attribution, reconcile the
 recipient's usage or quota with an independently verified usage event. Check
-the [capability matrix](capability-matrix.md#release-qualification) for
+the [capability matrix](capability-matrix.md#historical-evidence) for
 profiles where the recipient summary route is missing.
 
 ## Offboard and verify revocation
@@ -75,14 +76,15 @@ profiles where the recipient summary route is missing.
   revokes its active tracked keys. Read back explicit `active: false` and
   resolve any revocation-pending state. Directly issued keys need separate
   lifecycle management.
-- **Standalone management** — suspend the login using `users provision
-  --active=false` and revoke keys through the approved
+- **Standalone management** — suspend the login with `users provision --subject
+  "$LOGIN_SUBJECT" --name "$DISPLAY_NAME" --active=false` and revoke keys through the approved
   `/api/v1/management/key-revocations` interface. The qualified contract can
   revoke all keys per login attached to the stable identity, including direct
   MaaS keys, even after suspension. Verify scope before use. The verified
   handler supports a dry run and can report partial upstream failures.
   Confirm bulk revocation on the selected MaaS backend before relying on this
-  flow.
+  flow. If only direct revocation is supported, reconcile the owned key IDs
+  and explicitly revoke them through the approved MaaS endpoint.
 
 Read the exact key ID back from MaaS to confirm revoked metadata. An audit
 record alone may leave the issuance tracking timestamp unset. If an approved
@@ -108,7 +110,7 @@ secret-based validity evidence distinct.
   approved management interface and independently verify revocation. Remove
   any remaining issuer-side copy. Issue a replacement only after reconciliation
   and verified revocation.
-- **Upstream compensation risk (PriceTag F1)** — tracking failure can leave
+- **Unconfirmed compensating revocation** — tracking failure can leave
   a minted key active or its revocation unconfirmed even when the backend
   response suggests retrying. Treat the key as potentially live. Reconcile
   the exact name, owner and ID, and escalate an unresolved key to the
