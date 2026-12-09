@@ -1,123 +1,92 @@
 # EnMaaS CLI capability matrix
 
-This matrix covers all 23 operational commands on the Praxis branch. It
-separates historical live results from draft release profiles. See the [CLI reference](cli-reference.md)
-for endpoint and credential requirements and the [testing guide](testing.md)
-for offline acceptance.
+The [CLI reference](cli-reference.md) lists all 23 operational commands and
+their endpoint and credential requirements. Each live result below applies
+to its tested artifacts and configuration.
 
-## Classification legend
+## Current engineering profiles
 
-| Code | Meaning |
-|---|---|
-| **LV** | Live-verified — the compiled CLI executed the command against the running profile, with a recorded PASS. |
-| **raw LV** | The endpoint was live-verified by an independent raw request, not by the CLI. |
-| **SV** | Source-verified — endpoint, method, authentication and response shape verified against the pinned service source; not executed live on that profile. |
-| **OF** | Offline-fixture-verified — CLI behavior verified against `httptest`/functional fixtures encoding the verified contract. Recorded separately from live profile results. |
-| **UQ** | Unqualified live — the applicable live CLI result was not established on that profile. `SV+UQ` marks a known source contract with an outstanding live result. |
-| **CD** | Configuration-dependent — the revision supports the operation, but the profile's configuration does not provide what the request needs (typically an endpoint-specific secret); the endpoint fails closed until configured. |
-| **UNS** | Unsupported — the pinned revision does not register the route, or the request cannot be served in that deployment shape. |
-
-## Previously qualified deployment profiles
-
-The profile numbers apply to the historical command matrix below. A lifecycle
-result includes independent backend checks where the workflow calls for them.
-
-| # | Profile | Scope and result |
+| Profile | Command coverage | Tested configuration |
 |---|---|---|
-| 1 | Historical shared OpenShift | Live account and direct-key workflows without managed keys. Digest-to-source provenance is unresolved. |
-| 2 | Isolated source-verified OpenShift | **18/18** partner-managed lifecycle on the recorded source pins, with a mock provider. |
-| 3 | Source-built RHEL ARM64 | **18/18** standalone management lifecycle, rootless Podman and Mini installer `8a5ccf78`, MaaS `6ac4c80e` and PriceTag `e4ba826d`. |
-| 4 | Original published RHEL AMD64 fallback | **17/18** with published MaaS, PriceTag `ce9c6c51` and an approved alternative gateway image on emulated AMD64. The recipient quota-summary route was absent. |
-| 5 | Revised published quota-capable AMD64 | **18/18** with the same MaaS and gateway pins and PriceTag `b1c5ce0e`. The recipient's quota and spend reconciled. |
-| 6 | Historical installer-default Published Mini | **Unqualified**. The default gateway image could not be retrieved for the historical run. |
+| Standalone RHEL 9.8 x86_64 under QEMU | **23/23 live** | CLI `e7168bf`, Mini #90 candidate `07e361a1`, source-built PriceTag #175 candidate `da6bdfd9`, rootless Podman and SELinux enforcing. The compiled CLI exercised all three catalog commands, scoped account and key lifecycle, quota, usage and policy. |
+| Authenticated OpenShift 4.21.16, native AMD64 | **22/22 applicable** | CLI `593b3d30`, Helm #6 transport candidate `dd3c0681` with the outbound header fix and strict enforcement configuration. Authenticated `models gateway` and scoped `models list` passed. Anonymous `models public` is unavailable on the authenticated-only origin. |
+| OpenShift with separate anonymous inventory, same native platform | **23/23 consolidated** | Same authenticated profile with a temporary inventory-only HTTPS origin. The acceptance combines 13 native passes, four focused native retests with retained full-contract evidence, and six unchanged inherited contracts. The test overlay exposed only approved synthetic inventory and is outside the chart and its defaults. |
 
-## Command matrix
+Standalone qualification used the candidate application images and a
+synthetic provider. A separate focused run verified Mini's stock automatic
+source installation and scoped PriceTag catalog access using a test-only PriceTag
+selection. Production image selection and native AMD64 RHEL qualification
+remain release gates.
 
-Every command has offline coverage. The cells report profile-specific
-live and source evidence.
+The OpenShift profile verified internal MaaS HTTPS, restricted-v2 admission,
+key revocation, usage accounting, provider credential isolation, model
+denial (HTTP 403) and quota denial (HTTP 429) before provider dispatch. The
+[qualified Helm configuration](https://github.com/redhat-et/enmaas-helm/blob/6ccaea8934aa9531d7950ea049fa0dd792f9c4b4/README.md#verified-internal-maas-https)
+uses an operator-provided serving Secret and CA-only ConfigMap, PriceTag
+`modelAccessEnforcement: enforce` and Praxis `modelPolicyCheck: true`,
+`modelPolicyFailOpen: false` and `failOpen: false`. This opts in to TLS, enforcement and fail-closed behavior. The model-policy
+check already defaults to enabled. Use compatible images and select an
+availability policy appropriate to the deployment. The consolidated [Helm PR #6](https://github.com/redhat-et/enmaas-helm/pull/6)
+is a review candidate.
 
-| # | Command | 1 Hist. OpenShift | 2 Isol. OpenShift | 3 ARM64 source | 4 AMD64 fallback | 5 Revised AMD64 | 6 Default Pub. Mini |
-|---|---|---|---|---|---|---|---|
-| 1 | `health` | LV | LV | LV | LV | raw LV, CLI UQ | SV |
-| 2 | `ready` | LV | LV | LV | LV | raw LV, CLI UQ | SV |
-| 3 | `keys create` | LV | UQ | LV | SV+UQ | SV+UQ | SV |
-| 4 | `keys list` | LV | UQ | LV | LV | LV | SV |
-| 5 | `keys get` | LV | UQ | LV | LV | LV | SV |
-| 6 | `keys revoke` | LV | UQ | LV | LV (bootstrap) | LV (bootstrap) | SV |
-| 7 | `keys config` | LV | UQ | SV+UQ | LV | LV | SV |
-| 8 | `keys validate` | LV | UQ | LV | LV | LV | SV |
-| 9 | `usage user` | LV | UQ | SV+UQ | CD | CD+UQ | CD |
-| 10 | `usage report` | LV | UQ | SV+UQ | CD | CD+UQ | CD |
-| 11 | `models list` | LV | UQ | UNS | UNS | UQ (not in the mock gateway profile) | UNS |
-| 12 | `models public` | UQ | LV | LV | LV | LV | SV |
-| 13 | `policy decide` | LV | UQ | LV (enforcement configured) | UNS | UNS | UNS |
-| 14 | `users create` | LV | LV | SV+UQ | CD | CD+UQ | CD |
-| 15 | `users list` | LV | UQ | SV+UQ | CD | CD+UQ | CD |
-| 16 | `users bulk-create` | LV | UQ | SV+UQ | CD | CD+UQ | CD |
-| 17 | `users provision` | CD | UQ | LV | LV | LV | CD |
-| 18 | `users deactivate` | LV | LV | SV+UQ | CD | CD+UQ | CD |
-| 19 | `users reactivate` | LV | UQ | SV+UQ | CD | CD+UQ | CD |
-| 20 | `quota me` | LV | LV | LV | UNS | LV | UNS |
-| 21 | `quota get` | LV (incl. 5.3C administrator success) | UQ | SV+UQ | LV | LV | SV+UQ |
-| 22 | `quota set` | SV+UQ | UQ | SV+UQ | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token | SV+UQ USD/bool; UNS token |
-| 23 | `models gateway` | UQ | UQ | UQ | UQ | UQ | UQ |
+Catalog entries describe advertised inventory. Inference still requires the
+deployment's recipient authentication, model entitlement and quota checks.
+Deployments that expose anonymous inventory should use a dedicated HTTPS
+origin with an approved inventory and no inference or management routes.
 
-## How to use the recorded evidence
+## Published Mini live profile (2026-12-08)
 
-- Isolated OpenShift verified `health`, `ready`, `models public`,
-  `users create`, `users deactivate` and `quota me` through the CLI. The
-  remaining lifecycle criteria use independent backend and MaaS checks.
-  Historical shared OpenShift results have a separate evidence scope.
-- The revised AMD64 health endpoints were checked by raw request. On both
-  published AMD64 profiles, managed issuance and revocation established the
-  recipient lifecycle. Direct `keys revoke` evidence there covers the
-  installer bootstrap key.
-- Ledger reconciliation on ARM64 and the AMD64 fallback proves usage
-  attribution for the observed events. The dedicated usage-report commands
-  need their own endpoint and credential qualification.
-- `models public` shows the gateway's configured public catalog. `models list`
-  reads PriceTag's separate catalog route where it is available.
-  `models gateway` reads the authenticated Praxis catalog. Each catalog lists
-  advertised models. Verify inference entitlement separately.
-- Historical bulk-creation evidence is account-only. The optional synthetic
-  key creation has offline coverage. See the [onboarding runbook](onboarding.md)
-  for real-user issuance.
-- The historical OpenShift administrator quota read succeeded. Non-admin
-  denial is a separate negative control. `quota set` has offline
-  confirmation coverage. Live global writes remain unqualified, and the
-  two older published pins lack the token policy update field.
+CLI `e7168bf` ran on RHEL 9.8 against Mini `ad35641` with published
+PriceTag and an OpenAI-compatible provider. The disposable deployment used
+the Helm `ddbe7fe` image pins: Praxis `240bcdaa…`, MaaS `cadfb155…`
+and PriceTag `2b158902…`. See the [endpoint setup](cli-reference.md#standalone-mini-profile).
+
+| Commands | Recorded result |
+|---|---|
+| `health`, `ready` | Live over a loopback forward to PriceTag, without a bearer. |
+| `keys config` | Live over verified MaaS HTTPS. The deployment reported a 90-day maximum and a 1-hour ephemeral maximum. |
+| `keys list`, `keys get`, `keys create`, `keys revoke`, `keys validate` | Live. Verified tracked key visibility, metadata, one-time delivery, exact-ID revocation, and resolved key identity, groups and tenant. |
+| `models public`, `models gateway` | Live. Anonymous inventory and the recipient-key invocation each returned the catalog. The public endpoint also answered without a key. |
+| `quota me` | Live. The recipient's session reflected real provider spend. The administrator key reported `exempt:false, enforced:true`. This view cannot establish an admission-time exemption. |
+| `quota get`, `quota set` | Live with an administrator session. The default was restored afterward. |
+| `users create/list/deactivate/reactivate`, `usage user/report`, `models list` | Configuration-dependent. PriceTag returned HTTP 503 because partner API authentication was unconfigured. |
+| `policy decide` | Configuration-dependent. HTTP 401 without the policy bearer. |
+
+An expiry above the MaaS maximum returned HTTP 400 and the CLI reported
+creation as unconfirmed. Readback confirmed that no key was created. See
+[key creation recovery](cli-reference.md#enmaas-keys-create) before retrying.
+
+## Historical evidence
+
+The [earlier capability matrix](https://github.com/redhat-et/enmaas-cli/blob/593b3d30e65a4c2597ffefd81ae0d997f52a54fa/docs/capability-matrix.md)
+keeps the per-command distinction between live CLI, raw endpoint,
+source-verified, offline fixture, configuration-dependent and unsupported
+results for the following profiles.
+
+| Profile | Material result or limit |
+|---|---|
+| Historical shared OpenShift | Live account and direct-key operations. Image digest-to-source provenance remains unresolved. |
+| Isolated source-verified OpenShift | 18/18 partner lifecycle criteria with a mock provider. The reported criteria include independent backend checks alongside compiled CLI commands. |
+| Source-built ARM64 RHEL | 18/18 standalone lifecycle criteria on Mini `8a5ccf78`, MaaS `6ac4c80e` and PriceTag `e4ba826d`. Dedicated usage-report reads remained source-verified on this profile. |
+| Earlier published AMD64 RHEL | Under emulation, 17/18 on PriceTag `ce9c6c51` without the recipient quota summary route, and 18/18 on `b1c5ce0e` with it. Older pins lacked token-quota writes. Their live direct revocation covered the installer bootstrap key. |
+| Historical installer-default image set | The gateway image could not be retrieved. That tuple remains unqualified. |
 
 ## Release qualification
 
-Newer candidate evaluations are separate from historical Mini and OpenShift
-profiles. Release owners still need to select the exact RHEL and Helm
-configurations.
+Engineering results carry forward only where source, images, deployment
+configuration and affected contracts match. Developer Preview and Technology
+Preview still require approved shipping artifacts, provenance and
+distribution, supported architectures, the operator's TLS and policy
+settings, any public-inventory decision, and final qualification of the
+approved RHEL and OpenShift profiles.
 
-- **Published Python MaaS on RHEL** — preliminary engineering qualification
-  recorded **17/18** with default PriceTag and **18/18** with the separately
-  pinned quota-capable alternate. Default PriceTag lacks the recipient
-  quota-summary route. The alternate's provenance and approval are release
-  dependencies. Its result applies to the alternate image.
-- **Red Hat ET Go MaaS candidate** — the inspected candidate lacks managed
-  bulk revocation. Selecting it requires a supported offboarding contract
-  and an approved Mini startup and migration path. Earlier Go-based results
-  apply to their own pins.
-- **Exact-stack Helm** — remains unqualified. The authenticated Praxis
-  catalog contract for `models gateway` is source-verified at `b66956d6`
-  and the CLI is verified with offline fixtures. Preliminary Helm evidence
-  and local inference-contract checks have separate scope. The paired live
-  R2B retest remains on hold.
-- **PriceTag F1** — failed issuance tracking can leave compensating
-  revocation unconfirmed. The separately reviewed backend mitigation
-  remains an open release disposition. There is no verified deployment of
-  that mitigation on the selected release stack. See
-  [failure recovery](onboarding.md#failure-recovery).
-- **Dev Preview and Technology Preview** — engineering acceptance covers
-  demonstrated operations and offline hardening. Official delivery depends
-  on approval of the exact backend bill of materials, artifact provenance,
-  distribution ownership, supported architectures, lifecycle scope and
-  release-profile qualification. An approved live global quota write, if
-  required for release scope, needs independent readback and restoration.
-
-Detailed qualification receipts remain in the private engineering record.
-Retain each result with its original revision and exact deployment pins.
+Older Go MaaS candidates lacked managed bulk revocation. An earlier
+OpenShift profile verified the corrected Go MaaS `cadfb155…` image with
+PriceTag `e3984676…`, including dry run, revocation of owned keys and continued
+unrelated-user access. Partial failures and issuance compensation were
+outside that successful sweep. Verify the selected backend supports the
+intended [offboarding workflow](onboarding.md#offboard-and-verify-revocation).
+Check PriceTag capabilities and credentials before relying on usage,
+catalog, policy or quota routes. The selected release also needs a
+disposition for [unconfirmed compensating revocation](onboarding.md#failure-recovery)
+after a failed issuance-tracking write.

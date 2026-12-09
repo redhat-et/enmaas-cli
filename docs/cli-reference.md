@@ -14,7 +14,7 @@
 | `--origin` | `ENMAAS_ORIGIN` | Public management origin sent as the `Origin` header on session-authenticated requests. Optional; see below. |
 | `--ca-file` | `ENMAAS_CA_FILE` | PEM file of certificate authorities that supplement system trust for HTTPS requests. Optional; see below. |
 | `--timeout` | `ENMAAS_TIMEOUT` | API request timeout. Defaults to `30s`. Invalid, zero, or negative environment durations are rejected before any request; an explicit flag overrides the environment value. |
-| `--json` | none | Emit stable JSON. |
+| `--json` | none | Emit structured JSON instead of text. Key creation output includes the one-time secret. |
 | `--color` | none | Color mode: `auto`, `always`, or `never`. Accepted and validated; color output is not yet implemented. |
 | `-h`, `--help` | none | Show help for a command. |
 | `-v`, `--version` | none | Show the CLI version. |
@@ -31,22 +31,18 @@ endpoint and the credential for the operation.
 | `keys validate` | Internal MaaS endpoint. Supply a complete key through `--key-file` or `--key`. The key is sent in the request body. Prefer a restricted file. |
 | `usage user/report` | PriceTag usage-report bearer. |
 | `models list` | PriceTag model-catalog bearer. |
-| `models public` | Standalone gateway origin exposing the public catalog. The CLI sends no credential. |
+| `models public` | Gateway or dedicated inventory origin configured for anonymous discovery. The CLI sends no credential. |
 | `models gateway` | Explicit HTTPS Praxis gateway origin. The CLI sends only the recipient inference key supplied through `--key-file`. |
 | `policy decide` | PriceTag internal policy bearer. The decision may write an audit record. |
 | `users create/list/bulk-create/deactivate/reactivate` | PriceTag partner user-management bearer. |
 | `users provision` | PriceTag management operator bearer. Route registration and access depend on the deployment. |
-| `quota me/get/set` | PriceTag management endpoint. Submit the caller's complete API key once in the login form. The CLI uses the returned session cookie for subsequent requests. |
+| `quota me/get/set` | Approved HTTPS management origin, through the gateway where configured. The CLI submits the complete API key in the login form, then uses the session cookie. |
 
 Use trusted MaaS identity headers through an approved private interface.
 The CLI requires both `--username` and `--groups` for creation, and a
 username for list, get and revoke. The backend can require extra identity
 headers. For example, the qualified single-server contracts require groups
-for authenticated key operations, including config. For optional synthetic
-key creation, `users bulk-create --create-keys` uses the partner user-management
-bearer at `/api/v1/users/{user_id}/keys`. The server selects ownership, groups
-and expiry and tracks keys for deactivation. Legacy `--maas-*` flags are
-deprecated and ignored.
+for authenticated key operations, including config.
 
 Load credentials into the intended invocation's `ENMAAS_TOKEN` environment
 when possible. Keep credential-bearing stdout, including direct key creation,
@@ -54,7 +50,10 @@ out of logs. CLI diagnostics redact known submitted credentials on the
 relevant error paths. Go HTTP/2 diagnostic tracing can write request headers
 outside this redaction path. Keep it disabled for credentialed commands.
 
-For a private CA, pass a PEM bundle of trusted public certificates through
+Use certificate-verified HTTPS for connections carrying credentials over
+the network. For a backend that only listens locally over HTTP, use an
+approved encrypted local forward. For a private CA, pass a PEM bundle
+of trusted public certificates through
 `--ca-file` or `ENMAAS_CA_FILE`. The bundle supplements system trust.
 Invalid CA files fail before requests. HTTPS verifies certificate trust,
 hostnames and expiry, including partner-user key creation.
@@ -73,6 +72,24 @@ Exact-key get, creation, validation and revocation, quota sessions and the
 partner and management user changes reject redirects. See the
 [capability matrix](capability-matrix.md) for profile-specific limitations.
 
+### Standalone Mini profile
+
+The [tested published Mini profile](capability-matrix.md#published-mini-live-profile-2026-12-08)
+serves Praxis on port 8443 and keeps MaaS and PriceTag on loopback. Use
+approved local forwards for the internal services.
+
+| Service | Example origin | Setup |
+|---|---|---|
+| Praxis and session quota | `https://gateway.example.com:8443` | Use the deployment CA if it is private. This gateway forwards management login and quota session requests. |
+| MaaS key service | `https://127.0.0.1:18086` | Use the MaaS CA. The URL host must match a certificate SAN, including when forwarding. Use a SAN-matching hostname if the certificate lacks the loopback IP. |
+| Private PriceTag metering | `http://127.0.0.1:18087` | Use an approved encrypted local forward for probes and for scoped bearer APIs if enabled. The public gateway does not relay those bearers. |
+
+The validated MaaS profile used `--username` with
+`--tenant models-as-a-service --groups system:authenticated`. Use the
+identity and group values authorized by your deployment. Plain HTTP to the
+HTTPS MaaS listener fails. A partner-route HTTP 503 with authentication
+unconfigured calls for operator configuration before retrying.
+
 ## Command reference
 
 ### enmaas
@@ -81,7 +98,7 @@ The root command manages EnMaaS API keys and PriceTag metering.
 
 ```sh
 enmaas --server https://dashboard.example.com health
-enmaas --server https://dashboard.example.com --json models list
+enmaas --server https://dashboard.example.com ready --json
 ```
 
 ### enmaas health
@@ -115,6 +132,8 @@ A missing key ID, missing one-time value or failed request leaves creation
 unconfirmed. Reconcile the requested name or, for a nameless ephemeral key,
 the caller's recent keys before retrying. When available, the diagnostic
 retains the HTTP status without including response bodies or key values.
+Even a received HTTP 400, such as an expiry above the server maximum, can
+produce the unconfirmed diagnostic.
 
 If creation is confirmed and a write fails, the CLI reports failed delivery.
 Some text or JSON may already have been written. Check the confirmed ID or
@@ -134,8 +153,9 @@ reconcile the key state before retrying.
 | `--label` | Repeatable `key=value` label. |
 
 ```sh
-enmaas keys create --name ci-key --expires-in 1h
-enmaas keys create --ephemeral
+enmaas --username "$MAAS_USERNAME" --groups "$MAAS_GROUPS" \
+  keys create --name ci-key --expires-in 1h
+enmaas --username "$MAAS_USERNAME" --groups "$MAAS_GROUPS" keys create --ephemeral
 ```
 
 ### enmaas keys list
@@ -208,7 +228,10 @@ Validate a complete API key value. The service must return an explicit boolean v
 | Flag | Description |
 |---|---|
 | `--key` | Complete API key. |
-| `--key-file` | File containing the complete API key. |
+| `--key-file` | File containing the complete API key. Takes precedence over `--key`. |
+
+A successfully decoded `valid: false` is a result. Check the value when
+automating validity or revocation checks.
 
 ```sh
 enmaas keys validate --key-file "$KEY_FILE"
@@ -228,7 +251,9 @@ enmaas usage user user@example.com
 
 ### enmaas usage report
 
-Read a time-bounded usage report for one or more partner users.
+Read a time-bounded usage report for one or more partner users. Supply at
+least one `--user-id` and both timestamps, with `--from` before `--to`.
+Use JSON for per-user totals and the returned missing-user IDs.
 
 | Flag | Description |
 |---|---|
@@ -249,7 +274,8 @@ Inspect the EnMaaS model catalog.
 
 ### enmaas models list
 
-List every available model from the metering service's credential-protected catalog. Requires the model-catalog bearer token; unavailable on deployments without the catalog API.
+Read PriceTag's credential-protected catalog (`GET /api/v1/models`) using its
+scoped catalog bearer. The deployment must enable and provision that endpoint.
 
 ```sh
 enmaas models list --json
@@ -257,7 +283,10 @@ enmaas models list --json
 
 ### enmaas models public
 
-List the public model catalog served by a standalone EnMaaS gateway (`GET /v1/models`). Point `--server` at the gateway origin. The CLI sends no credential. The response lists the deployment's configured models. Recipient entitlement requires its own policy and inference checks.
+Read anonymous inventory from `GET /v1/models` on an origin configured for
+public discovery. Point `--server` at that origin. The CLI sends no
+credential, even if a global token is configured. Use `models gateway` for
+the authenticated Praxis catalog.
 
 The text table escapes non-graphic characters in model IDs and owners.
 JSON retains the values returned by the service.
@@ -270,9 +299,11 @@ enmaas --server https://gateway.example.com:8443 models public --json
 
 List models advertised by an authenticated Praxis gateway using its OpenAI-format `GET /v1/models` endpoint. Use the approved HTTPS gateway origin as an explicit `--server`, with no base path. Supply one bare recipient inference key in a regular file through `--key-file`. The file limit is 16 KiB.
 
-Use a directory whose entries only trusted users can modify, and restrict the key file to its owner, for example with mode `0600` on Linux or macOS. Stable symlinks are supported when their targets and the directories used to resolve them are trusted. On Linux and macOS the CLI compares the file identity from its initial inspection with the opened descriptor. This detects a different file at open and cannot protect against every filesystem race, including changes before the initial inspection or concurrent writes to the same file.
-
-Linux and macOS use a nonblocking open to avoid hanging if a FIFO replaces the path during open. Other Unix builds use the same open flags. Non-Unix builds use an ordinary open. On Windows, Go can look up the initial file identity by path at comparison time. Builds outside Linux and macOS have no established equivalent protection against concurrent file replacement.
+Use an owner-only file, for example mode `0600` on Linux or macOS, in a
+directory that only trusted users can modify. If using a symlink, trust its
+target and every directory used to resolve it. Linux and macOS check file
+identity when opening it. Keep the file and its containing directories
+stable during execution.
 
 ```sh
 enmaas models gateway --server https://gateway.example.com --key-file recipient.key --json
@@ -280,7 +311,10 @@ enmaas models gateway --server https://gateway.example.com --key-file recipient.
 
 Use `--ca-file` to supplement system trust when the gateway uses a private CA. The command verifies the server certificate and hostname and refuses redirects. It rejects `--token`, ignores `ENMAAS_TOKEN`, and sends the recipient key as the only credential. It rejects Go HTTP/2 debug tracing before processing the key file. It reports HTTP status when available and bounds response reads to 1 MiB.
 
-A catalog can be empty. The list shows advertised models, and actual inference authorization depends on the gateway's policy and quota. Use `models public` for an anonymous Mini catalog and `models list` for the PriceTag catalog. This command has offline fixture coverage. See the [capability matrix](capability-matrix.md) for release-profile verification.
+A valid catalog can be empty. Catalog visibility establishes advertised
+inventory. Inference authorization and any recipient-specific filtering
+require separate verification. See the [capability matrix](capability-matrix.md)
+for live qualification.
 
 ### enmaas policy
 
@@ -288,11 +322,13 @@ Evaluate model access policy decisions.
 
 ### enmaas policy decide
 
-Evaluate whether a partner user may invoke or list a model.
+Evaluate whether a partner user may invoke or list a model. A returned
+decision of allow or deny can exit successfully. Read the decision field
+with `--json` when automating the check.
 
 | Flag | Description |
 |---|---|
-| `--subject-id` | Internal policy subject UUID from the policy administration API. A partner user UUID is a separate identifier. |
+| `--subject-id` | Required internal policy subject UUID from the policy administration API. A partner user UUID is a separate identifier. |
 | `--model` | Model ID. Required for `invoke`. |
 | `--action` | `invoke` or `list`. Defaults to `invoke`. |
 | `--policy-tenant` | Tenant in the policy decision context. Defaults to `default`. This is the policy request's context tenant, not the caller's MaaS tenant: the root `--tenant` flag and `ENMAAS_TENANT` do not affect policy requests. Supplying `--tenant` to this command is rejected with a migration error. |
@@ -348,13 +384,13 @@ the count and does not proceed to key creation.
 | `--maas-groups` | Deprecated; accepted but ignored. The server selects key groups. |
 
 ```sh
-enmaas --server http://127.0.0.1:18081 --token "$USER_MANAGEMENT_TOKEN" \
+ENMAAS_TOKEN="$USER_MANAGEMENT_TOKEN" enmaas --server "$METERING_URL" \
   users bulk-create --count 10 --create-keys
 ```
 
 Bulk keys follow the server's expiry policy; the CLI no longer imposes a 30-day
-lifetime. The metering service must provide the per-user key endpoint and have
-its MaaS connection and `PARTNER_USER_KEY_GROUP` configured. Unavailable key
+lifetime. PriceTag must provide `POST /api/v1/users/{user_id}/keys` and have its
+MaaS connection and `PARTNER_USER_KEY_GROUP` configured. Unavailable key
 minting fails the command; there is no fallback that mints as an administrator.
 A failure can leave already-created users or earlier keys in place. Reconcile
 those accounts before retrying; the command does not roll back a partial batch.
@@ -376,10 +412,10 @@ the HTTP status when available and omits backend response content.
 
 | Flag | Description |
 |---|---|
-| `--subject` | Management login subject. |
-| `--name` | Display name. |
+| `--subject` | Management login subject. Required. |
+| `--name` | Display name. Required. |
 | `--role` | `user`, `admin`, or `super_admin`. |
-| `--active` | Explicitly set the account active state. |
+| `--active` | Explicitly set the account active state, including `--active=false` to suspend the login. Omit the flag to leave the active state unspecified in the request. |
 
 ```sh
 enmaas users provision \
@@ -439,7 +475,7 @@ malformed and preserves explicit zero and false values. Optional token-quota
 fields remain absent when the service omits them.
 
 ```sh
-ENMAAS_TOKEN="$RECIPIENT_API_KEY" enmaas quota me --json
+ENMAAS_TOKEN="$RECIPIENT_API_KEY" enmaas --server "$MANAGEMENT_ORIGIN" quota me --json
 ```
 
 ### enmaas quota get
@@ -449,7 +485,7 @@ authorized administrator session. Required response fields must be present
 and correctly typed. Explicit zero and false are preserved.
 
 ```sh
-enmaas quota get --json
+enmaas --server "$MANAGEMENT_ORIGIN" quota get --json
 ```
 
 ### enmaas quota set
@@ -466,11 +502,11 @@ returning a readback error.
 
 | Flag | Description |
 |---|---|
-| `--monthly-usd` | Default monthly dollar quota. Required. |
-| `--monthly-tokens` | Optional default monthly token quota. The command fails when the backend cannot confirm this field. |
+| `--monthly-usd` | Default monthly dollar quota. A positive finite amount is required. |
+| `--monthly-tokens` | Optional non-negative monthly token quota. The command fails when the backend cannot confirm this field. |
 
 ```sh
-enmaas quota set --monthly-usd 100
+enmaas --server "$MANAGEMENT_ORIGIN" quota set --monthly-usd 100
 ```
 
 ### enmaas completion
