@@ -23,8 +23,8 @@ func newModelsRegisterCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:     "register ID",
 		Short:   "Register a standalone upstream model",
-		Long:    "Register a model through the standalone registry using a root operator bearer token. The credential is a preconfigured server-side alias; the CLI never contacts the upstream endpoint. Use --server http://127.0.0.1:18088 through an SSH tunnel, or an HTTPS registry origin.",
-		Example: "  enmaas --server http://127.0.0.1:18088 --timeout 3m models register qwen --upstream-model Qwen/Qwen3 --endpoint http://10.0.0.4:8000 --credential qwen --input-usd-per-million 0 --output-usd-per-million 0",
+		Long:    "Register a model through the standalone registry using a root operator bearer token. The credential is a preconfigured server-side alias; the CLI never contacts the upstream endpoint. Use --server https://127.0.0.1:18088 --ca-file registry.pem through an SSH tunnel. Obtain the registry certificate through a trusted channel; TLS authenticates the service before the operator bearer is sent.",
+		Example: "  enmaas --server https://127.0.0.1:18088 --ca-file registry.pem --timeout 3m models register qwen --upstream-model Qwen/Qwen3 --endpoint http://10.0.0.4:8000 --credential qwen --input-usd-per-million 0 --output-usd-per-million 0",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := registryTracingGuard(); err != nil {
 				return err
@@ -65,7 +65,7 @@ func newModelsRegisterCommand() *cobra.Command {
 	return command
 }
 func newModelsRegisteredCommand() *cobra.Command {
-	return &cobra.Command{Use: "registered", Short: "List standalone model registrations", Long: "List complete model definitions from the standalone registry using a root operator bearer token. Select the registry with --server; plaintext requires literal 127.0.0.1 through an SSH tunnel.", Example: "  enmaas --server http://127.0.0.1:18088 --timeout 3m models registered --json", Args: func(cmd *cobra.Command, args []string) error {
+	return &cobra.Command{Use: "registered", Short: "List standalone model registrations", Long: "List complete model definitions from the standalone registry using a root operator bearer token. Select the registry with --server; HTTPS with a trusted registry certificate is required even through an SSH tunnel.", Example: "  enmaas --server https://127.0.0.1:18088 --ca-file registry.pem --timeout 3m models registered --json", Args: func(cmd *cobra.Command, args []string) error {
 		if err := registryTracingGuard(); err != nil {
 			return err
 		}
@@ -91,7 +91,7 @@ func newModelsRegisteredCommand() *cobra.Command {
 		}}
 }
 func newModelsUnregisterCommand() *cobra.Command {
-	return &cobra.Command{Use: "unregister ID", Short: "Remove a standalone model registration", Long: "Remove a model from the standalone registry using a root operator bearer token. If confirmation fails, reconcile with models registered before retrying.", Example: "  enmaas --server http://127.0.0.1:18088 --timeout 3m models unregister org/qwen:mini", Args: func(cmd *cobra.Command, args []string) error {
+	return &cobra.Command{Use: "unregister ID", Short: "Remove a standalone model registration", Long: "Remove a model from the standalone registry using a root operator bearer token. If confirmation fails, reconcile with models registered before retrying.", Example: "  enmaas --server https://127.0.0.1:18088 --ca-file registry.pem --timeout 3m models unregister org/qwen:mini", Args: func(cmd *cobra.Command, args []string) error {
 		if err := registryTracingGuard(); err != nil {
 			return err
 		}

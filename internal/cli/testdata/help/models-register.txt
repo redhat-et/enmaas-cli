@@ -1,10 +1,10 @@
-Register a model through the standalone registry using a root operator bearer token. The credential is a preconfigured server-side alias; the CLI never contacts the upstream endpoint. Use --server http://127.0.0.1:18088 through an SSH tunnel, or an HTTPS registry origin.
+Register a model through the standalone registry using a root operator bearer token. The credential is a preconfigured server-side alias; the CLI never contacts the upstream endpoint. Use --server https://127.0.0.1:18088 --ca-file registry.pem through an SSH tunnel. Obtain the registry certificate through a trusted channel; TLS authenticates the service before the operator bearer is sent.
 
 Usage:
   enmaas models register ID [flags]
 
 Examples:
-  enmaas --server http://127.0.0.1:18088 --timeout 3m models register qwen --upstream-model Qwen/Qwen3 --endpoint http://10.0.0.4:8000 --credential qwen --input-usd-per-million 0 --output-usd-per-million 0
+  enmaas --server https://127.0.0.1:18088 --ca-file registry.pem --timeout 3m models register qwen --upstream-model Qwen/Qwen3 --endpoint http://10.0.0.4:8000 --credential qwen --input-usd-per-million 0 --output-usd-per-million 0
 
 Flags:
       --context int                    context token limit, at most 262144 and greater than output (default 32768)

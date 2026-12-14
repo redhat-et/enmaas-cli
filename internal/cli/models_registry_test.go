@@ -3,9 +3,12 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,7 +24,7 @@ func TestRegistryCommands(t *testing.T) {
 	for _, action := range []string{"register", "registered", "unregister"} {
 		t.Run(action, func(t *testing.T) {
 			calls := 0
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if r.Header.Get("Authorization") != "Bearer operator-secret" {
 					t.Error("missing auth")
@@ -43,7 +46,7 @@ func TestRegistryCommands(t *testing.T) {
 			defer s.Close()
 			var out, errout bytes.Buffer
 			c := cli.NewRootCommand(&out, &errout)
-			args := []string{"--server", s.URL, "--json", "models", action}
+			args := []string{"--server", s.URL, "--ca-file", registryTestCAFile(t, s), "--json", "models", action}
 			if action != "registered" {
 				args = append(args, "org/qwen:mini")
 			}
@@ -66,11 +69,11 @@ func TestRegistryMissingFlags(t *testing.T) {
 	for i := 0; i < len(flags); i += 2 {
 		t.Run(flags[i], func(t *testing.T) {
 			calls := 0
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
 			defer s.Close()
 			var out bytes.Buffer
 			c := cli.NewRootCommand(&out, &out)
-			args := []string{"--server", s.URL, "models", "register", "fixture"}
+			args := []string{"--server", s.URL, "--ca-file", registryTestCAFile(t, s), "models", "register", "fixture"}
 			args = append(args, flags[:i]...)
 			args = append(args, flags[i+2:]...)
 			c.SetArgs(args)
@@ -87,11 +90,11 @@ func TestRegistryCommandFailures(t *testing.T) {
 	for _, action := range []string{"register", "registered", "unregister"} {
 		for _, body := range []string{`{}`, `{"error":"operator-secret payload-marker"}`} {
 			t.Run(action+body, func(t *testing.T) {
-				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+				s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer s.Close()
 				var out bytes.Buffer
 				c := cli.NewRootCommand(&out, &out)
-				args := []string{"--server", s.URL, "--token", "operator-secret", "--json", "models", action}
+				args := []string{"--server", s.URL, "--ca-file", registryTestCAFile(t, s), "--token", "operator-secret", "--json", "models", action}
 				if action != "registered" {
 					args = append(args, "fixture")
 				}
@@ -111,7 +114,7 @@ func TestRegistryCommandFailures(t *testing.T) {
 func TestRegistryValidationBeforeRequests(t *testing.T) {
 	t.Setenv("ENMAAS_TOKEN", "")
 	calls := 0
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
 	defer s.Close()
 	cases := [][]string{{"models", "registered"}, {"models", "registered", "extra"}, {"models", "unregister"}, {"models", "unregister", "../bad"}, {"models", "register"}, {"models", "register", "fixture", "extra"}}
 	for _, args := range cases {
@@ -125,7 +128,7 @@ func TestRegistryValidationBeforeRequests(t *testing.T) {
 	for _, extra := range [][]string{{"--credential", "Qwen"}, {"--credential", "3qwen"}, {"--credential", strings.Repeat("q", 33)}, {"--input-usd-per-million", "1000000"}, {"--output-usd-per-million", "0.00001"}, {"--upstream-model", "Qwen model"}, {"--upstream-model", strings.Repeat("a", 201)}, {"--context", "8192"}, {"--output", "0"}, {"--context", "262145"}, {"--endpoint", "http://user:private@10.0.0.1"}, {"--credential", "/tmp/secret"}, {"--input-usd-per-million", "NaN"}} {
 		var out bytes.Buffer
 		c := cli.NewRootCommand(&out, &out)
-		args := append([]string{"--server", s.URL, "--token", "operator-secret", "models", "register", "fixture"}, registryFlags()...)
+		args := append([]string{"--server", s.URL, "--ca-file", registryTestCAFile(t, s), "--token", "operator-secret", "models", "register", "fixture"}, registryFlags()...)
 		c.SetArgs(append(args, extra...))
 		if err := c.Execute(); err == nil || out.Len() != 0 {
 			t.Error("accepted invalid register flags")
@@ -134,4 +137,14 @@ func TestRegistryValidationBeforeRequests(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("validation made requests")
 	}
+}
+
+func registryTestCAFile(t *testing.T, server *httptest.Server) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "registry.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(path, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

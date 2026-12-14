@@ -1,10 +1,10 @@
-List complete model definitions from the standalone registry using a root operator bearer token. Select the registry with --server; plaintext requires literal 127.0.0.1 through an SSH tunnel.
+List complete model definitions from the standalone registry using a root operator bearer token. Select the registry with --server; HTTPS with a trusted registry certificate is required even through an SSH tunnel.
 
 Usage:
   enmaas models registered [flags]
 
 Examples:
-  enmaas --server http://127.0.0.1:18088 --timeout 3m models registered --json
+  enmaas --server https://127.0.0.1:18088 --ca-file registry.pem --timeout 3m models registered --json
 
 Flags:
   -h, --help   help for registered

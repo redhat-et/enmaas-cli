@@ -136,14 +136,14 @@ func validateOrigin(value string) error {
 	return nil
 }
 
-// ValidateServer permits plaintext only at literal IPv4 loopback for SSH tunnels.
+// ValidateServer requires authenticated TLS even through a loopback SSH tunnel.
 func ValidateServer(server string) error {
 	if validateOrigin(server) != nil {
-		return errors.New("registry --server must be an HTTP(S) origin without credentials, path, query or fragment")
+		return errors.New("registry --server must be an HTTPS origin without credentials, path, query or fragment")
 	}
 	u, _ := url.Parse(server)
-	if u.Scheme == "http" && u.Hostname() != "127.0.0.1" {
-		return errors.New("plaintext registry --server requires literal 127.0.0.1; use an SSH tunnel or HTTPS")
+	if u.Scheme != "https" {
+		return errors.New("registry --server requires HTTPS with a trusted certificate, including through SSH tunnels")
 	}
 	return nil
 }

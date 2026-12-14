@@ -22,7 +22,7 @@ func TestRequests(t *testing.T) {
 	for _, method := range []string{"GET", "POST", "DELETE"} {
 		t.Run(method, func(t *testing.T) {
 			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				path := "/api/v1/models"
 				if method == "DELETE" {
@@ -48,7 +48,7 @@ func TestRequests(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			c := New(server.URL, "operator-secret", time.Second, nil)
+			c := New(server.URL, "operator-secret", time.Second, registryTestPool(server))
 			var err error
 			switch method {
 			case "GET":
@@ -75,9 +75,9 @@ func TestUnsafeResponses(t *testing.T) {
 	for _, method := range []string{"GET", "POST", "DELETE"} {
 		for _, body := range []string{`{}`, `null`, `{"status":"removed","id":"other"}`, `{"models":null}`, `{"models":[] ,"secret":"operator-secret"}`, `not json operator-secret`} {
 			t.Run(method+body, func(t *testing.T) {
-				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+				s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer s.Close()
-				c := New(s.URL, "operator-secret", time.Second, nil)
+				c := New(s.URL, "operator-secret", time.Second, registryTestPool(s))
 				var err error
 				switch method {
 				case "GET":
@@ -101,14 +101,14 @@ func TestStatusesAndRedirects(t *testing.T) {
 	for _, status := range []int{204, 301, 307, 400, 401, 403, 500} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			calls := 0
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				w.Header().Set("Location", "/stolen?operator-secret")
 				w.WriteHeader(status)
 				fmt.Fprint(w, "operator-secret")
 			}))
 			defer s.Close()
-			_, err := New(s.URL, "operator-secret", time.Second, nil).Register(context.Background(), definition())
+			_, err := New(s.URL, "operator-secret", time.Second, registryTestPool(s)).Register(context.Background(), definition())
 			if err == nil || strings.Contains(err.Error(), "operator-secret") || calls != 1 {
 				t.Fatalf("err=%v calls=%d", err, calls)
 			}
@@ -116,12 +116,12 @@ func TestStatusesAndRedirects(t *testing.T) {
 	}
 }
 func TestValidation(t *testing.T) {
-	for _, server := range []string{"http://localhost:18088", "http://[::1]:18088", "http://10.0.0.1:18088", "https://user:secret@example.com", "https://example.com/path", "https://example.com?", "https://example.com#", "https://example.com:0"} {
+	for _, server := range []string{"http://127.0.0.1:18088", "http://localhost:18088", "http://[::1]:18088", "http://10.0.0.1:18088", "https://user:secret@example.com", "https://example.com/path", "https://example.com?", "https://example.com#", "https://example.com:0"} {
 		if ValidateServer(server) == nil {
 			t.Errorf("accepted server %s", server)
 		}
 	}
-	for _, server := range []string{"http://127.0.0.1:18088", "https://registry.example.com"} {
+	for _, server := range []string{"https://127.0.0.1:18088", "https://registry.example.com"} {
 		if err := ValidateServer(server); err != nil {
 			t.Error(err)
 		}
@@ -146,9 +146,9 @@ func TestStrictDefinitionsAndIdentity(t *testing.T) {
 		`{"models":[` + strings.Replace(string(encoded), `Qwen/Qwen3`, `operator-\u0073ecret`, 1) + `]}`,
 	} {
 		t.Run(body, func(t *testing.T) {
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer s.Close()
-			if _, err := New(s.URL, "operator-secret", time.Second, nil).Models(context.Background()); err == nil {
+			if _, err := New(s.URL, "operator-secret", time.Second, registryTestPool(s)).Models(context.Background()); err == nil {
 				t.Fatal("accepted unsafe catalog")
 			}
 		})
@@ -156,10 +156,10 @@ func TestStrictDefinitionsAndIdentity(t *testing.T) {
 	for _, mutate := range []func(*Definition){func(d *Definition) { d.ID = "other" }, func(d *Definition) { d.Output++ }, func(d *Definition) { d.InputUSDPerMillion++ }} {
 		changed := d
 		mutate(&changed)
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(Registration{Status: "registered", Model: changed})
 		}))
-		_, err := New(s.URL, "operator-secret", time.Second, nil).Register(context.Background(), d)
+		_, err := New(s.URL, "operator-secret", time.Second, registryTestPool(s)).Register(context.Background(), d)
 		s.Close()
 		if err == nil {
 			t.Error("accepted changed registration")
@@ -168,15 +168,15 @@ func TestStrictDefinitionsAndIdentity(t *testing.T) {
 }
 func TestLocalFailuresDoNotRequest(t *testing.T) {
 	calls := 0
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
 	defer s.Close()
-	c := New(s.URL, "", time.Second, nil)
+	c := New(s.URL, "", time.Second, registryTestPool(s))
 	if _, err := c.Models(context.Background()); err == nil {
 		t.Error("accepted absent token")
 	}
 	d := definition()
 	d.Endpoint = "http://secret@example.com"
-	if _, err := New(s.URL, "operator-secret", time.Second, nil).Register(context.Background(), d); err == nil {
+	if _, err := New(s.URL, "operator-secret", time.Second, registryTestPool(s)).Register(context.Background(), d); err == nil {
 		t.Error("accepted bad input")
 	}
 	if calls != 0 {
@@ -202,9 +202,9 @@ func TestPrivateCATrustAndCancellation(t *testing.T) {
 	}
 }
 func TestResponseLimit(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, strings.Repeat("x", (1<<20)+1)) }))
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, strings.Repeat("x", (1<<20)+1)) }))
 	defer s.Close()
-	if _, err := New(s.URL, "operator-secret", time.Second, nil).Models(context.Background()); err == nil {
+	if _, err := New(s.URL, "operator-secret", time.Second, registryTestPool(s)).Models(context.Background()); err == nil {
 		t.Fatal("accepted oversized response")
 	}
 }
@@ -282,5 +282,38 @@ func TestPricingServerContract(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func registryTestPool(server *httptest.Server) *x509.CertPool {
+	pool := x509.NewCertPool()
+	pool.AddCert(server.Certificate())
+	return pool
+}
+
+func TestPlaintextLoopbackRejectedBeforeSendingOperatorBearer(t *testing.T) {
+	calls := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		fmt.Fprint(w, `{"models":[]}`)
+	}))
+	defer s.Close()
+	c := New(s.URL, "synthetic-operator-secret", time.Second, nil)
+	for _, action := range []string{"list", "register", "remove"} {
+		var err error
+		switch action {
+		case "list":
+			_, err = c.Models(context.Background())
+		case "register":
+			_, err = c.Register(context.Background(), definition())
+		case "remove":
+			_, err = c.Unregister(context.Background(), definition().ID)
+		}
+		if err == nil || !strings.Contains(err.Error(), "HTTPS") {
+			t.Errorf("%s: expected HTTPS validation before request, got %v", action, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("plaintext listener received %d privileged requests", calls)
 	}
 }

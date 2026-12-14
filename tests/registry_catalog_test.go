@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ func testRegistryLifecycle(t *testing.T, binary string) {
 	const token = "synthetic-registry-operator-token"
 	var calls atomic.Int32
 	d := modelregistry.Definition{ID: "org/qwen:mini", Model: "Qwen/Qwen3", Endpoint: "http://10.0.0.4:8000", Context: 32768, Output: 8192, Credential: "qwen"}
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.RawQuery != "" {
 			t.Error("wrong authentication or query")
@@ -52,9 +53,10 @@ func testRegistryLifecycle(t *testing.T, binary string) {
 		}
 	}))
 	defer s.Close()
+	caFile := writePodmanTempFile(t, "registry.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})))
 	for _, action := range []string{"register", "registered", "unregister"} {
 		t.Run(action, func(t *testing.T) {
-			args := []string{"--server", s.URL, "--json", "models", action}
+			args := []string{"--server", s.URL, "--ca-file", caFile, "--json", "models", action}
 			if action != "registered" {
 				args = append(args, d.ID)
 			}

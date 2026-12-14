@@ -171,3 +171,5 @@ configurations.
 
 Detailed qualification receipts remain in the private engineering record.
 Retain each result with its original revision and exact deployment pins.
+
+The registry security follow-up now requires verified HTTPS for all three commands, including loopback SSH tunnels. Updated offline/compiled fixtures cover this contract; the historical live results above used the earlier HTTP transport and do not qualify the new TLS deployment. Use the installation-specific public registry certificate with `--ca-file`; no generic TLS bypass is supported.

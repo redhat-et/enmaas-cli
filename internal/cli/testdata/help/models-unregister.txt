@@ -4,7 +4,7 @@ Usage:
   enmaas models unregister ID [flags]
 
 Examples:
-  enmaas --server http://127.0.0.1:18088 --timeout 3m models unregister org/qwen:mini
+  enmaas --server https://127.0.0.1:18088 --ca-file registry.pem --timeout 3m models unregister org/qwen:mini
 
 Flags:
   -h, --help   help for unregister
