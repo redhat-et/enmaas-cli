@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -128,41 +129,46 @@ func TestUsersBulkCreateStopsAtUnconfirmedAccount(t *testing.T) {
 	for _, confirmed := range []int{0, 1} {
 		t.Run(fmt.Sprintf("after %d confirmed", confirmed), func(t *testing.T) {
 			userIDs := make(chan string, 3)
-			var accounts atomic.Int32
-			userServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body struct {
-					UserID string `json:"user_id"`
+			var accounts, keys atomic.Int32
+			var mu sync.Mutex
+			emails := map[string]string{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPost {
+					t.Error("expected POST")
 				}
-				if r.Method != http.MethodPost || r.URL.RequestURI() != "/api/v1/users" ||
-					json.NewDecoder(r.Body).Decode(&body) != nil || body.UserID == "" {
-					t.Error("unexpected account creation request")
+				if r.URL.Path == "/api/v1/users" {
+					var body struct {
+						UserID string         `json:"user_id"`
+						Tags   map[string]any `json:"tags"`
+					}
+					if json.NewDecoder(r.Body).Decode(&body) != nil || body.UserID == "" {
+						t.Error("unexpected account creation request")
+					}
+					userIDs <- body.UserID
+					emails[body.UserID], _ = body.Tags["email"].(string)
+					index := accounts.Add(1)
+					w.WriteHeader(http.StatusCreated)
+					if index <= int32(confirmed) {
+						_, _ = fmt.Fprintf(w, `{"user_id":%q,"active":true}`, body.UserID)
+					}
+					return
 				}
-				userIDs <- body.UserID
-				index := accounts.Add(1)
-				w.WriteHeader(http.StatusCreated)
-				if index <= int32(confirmed) {
-					_, _ = fmt.Fprintf(w, `{"user_id":%q,"active":true}`, body.UserID)
-				}
-			}))
-			defer userServer.Close()
-			var keys atomic.Int32
-			keyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				keys.Add(1)
+				id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/keys")
 				var body struct {
 					Name string `json:"name"`
 				}
-				if r.Method != http.MethodPost || r.URL.RequestURI() != "/v1/api-keys" ||
-					json.NewDecoder(r.Body).Decode(&body) != nil {
-					t.Error("unexpected key creation request")
+				if !strings.HasSuffix(r.URL.Path, "/keys") || emails[id] == "" || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("unexpected partner key request")
 				}
-				_, _ = fmt.Fprintf(w, `{"id":"synthetic-key-id","key":"synthetic-secret","name":%q}`, body.Name)
+				keys.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": "synthetic-key-id", "key": "synthetic-secret", "name": body.Name, "username": emails[id], "status": "active"})
 			}))
-			defer keyServer.Close()
+			defer server.Close()
 			var stdout, stderr bytes.Buffer
 			command := cli.NewRootCommand(&stdout, &stderr)
-			command.SetArgs([]string{"--server", userServer.URL, "--token", "synthetic-partner-token",
-				"users", "bulk-create", "--count", "3", "--create-keys", "--maas-server", keyServer.URL,
-				"--maas-username", "synthetic-user", "--maas-groups", "GE", "--json"})
+			command.SetArgs([]string{"--server", server.URL, "--token", "synthetic-partner-token", "users", "bulk-create", "--count", "3", "--create-keys", "--json"})
 			err := command.Execute()
 			if accounts.Load() != int32(confirmed+1) || keys.Load() != int32(confirmed) {
 				t.Fatalf("request counts = %d accounts, %d keys; want %d accounts, %d keys", accounts.Load(), keys.Load(), confirmed+1, confirmed)
@@ -172,8 +178,7 @@ func TestUsersBulkCreateStopsAtUnconfirmedAccount(t *testing.T) {
 			}
 			unconfirmedID := <-userIDs
 			want := fmt.Sprintf("created_users=%d created_keys=%d", confirmed, confirmed)
-			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), unconfirmedID) ||
-				stdout.Len() != 0 || strings.Contains(err.Error()+stderr.String(), "synthetic-secret") {
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), unconfirmedID) || stdout.Len() != 0 || strings.Contains(err.Error()+stderr.String(), "synthetic-secret") {
 				t.Fatal("expected confirmed counts and safe reconciliation, with no success output")
 			}
 		})
@@ -181,52 +186,98 @@ func TestUsersBulkCreateStopsAtUnconfirmedAccount(t *testing.T) {
 }
 
 func TestUsersBulkCreateCommandCreatesKeys(t *testing.T) {
-	var users, keys atomic.Int32
-	var keyExpiresIn string
-	userServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		users.Add(1)
-		respondWithCreatedPartner(t, writer, request)
-	}))
-	defer userServer.Close()
-	keyServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		keys.Add(1)
-		var body struct {
-			Name      string `json:"name"`
-			ExpiresIn string `json:"expiresIn"`
-		}
-		_ = json.NewDecoder(request.Body).Decode(&body)
-		keyExpiresIn = body.ExpiresIn
-		_, _ = writer.Write([]byte(`{"key":"sk-secret","id":"key-id","name":"` + body.Name + `"}`))
-	}))
-	defer keyServer.Close()
-
-	var stdout, stderr bytes.Buffer
-	command := cli.NewRootCommand(&stdout, &stderr)
-	command.SetArgs([]string{"--server", userServer.URL, "--token", "user-token", "users", "bulk-create", "--count", "3", "--email-prefix", "cli-bulk", "--create-keys", "--maas-server", keyServer.URL, "--maas-username", "admin", "--maas-groups", "GE"})
-	if err := command.Execute(); err != nil {
-		t.Fatalf("Execute() error = %v", err)
-	}
-	if users.Load() != 3 || keys.Load() != 3 {
-		t.Fatalf("users = %d, keys = %d, want 3 and 3", users.Load(), keys.Load())
-	}
-	if keyExpiresIn != "30d" {
-		t.Errorf("keyExpiresIn = %q, want 30d", keyExpiresIn)
-	}
-	if !strings.Contains(stdout.String(), "created_users=3") || !strings.Contains(stdout.String(), "created_keys=3") {
-		t.Errorf("output = %q", stdout.String())
-	}
-	if strings.Contains(stdout.String(), "sk-secret") {
-		t.Error("output leaked generated key")
+	for _, tc := range []struct {
+		legacy bool
+		prefix string
+	}{{false, "cli-bulk"}, {true, "cli-bulk"}, {true, "malformed-url"}, {false, "TeamA"}} {
+		legacy := tc.legacy
+		t.Run(fmt.Sprintf("%s_legacy_flags_%t", tc.prefix, legacy), func(t *testing.T) {
+			var mu sync.Mutex
+			users := map[string]string{}
+			minted := map[string]bool{}
+			var directCalls atomic.Int32
+			direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				directCalls.Add(1)
+				http.Error(w, "must not mint directly", 500)
+			}))
+			defer direct.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer user-token" {
+					t.Error("missing partner POST authentication")
+				}
+				if r.Header.Get("X-MaaS-Username") != "" || r.Header.Get("X-MaaS-Group") != "" {
+					t.Error("caller identity forwarded to partner endpoint")
+				}
+				if r.URL.Path == "/api/v1/users" {
+					var body struct {
+						UserID string         `json:"user_id"`
+						Tags   map[string]any `json:"tags"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					users[body.UserID], _ = body.Tags["email"].(string)
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body.UserID, "active": true, "tags": body.Tags})
+					return
+				}
+				id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/keys")
+				email, ok := users[id]
+				if !ok || !strings.HasSuffix(r.URL.Path, "/keys") {
+					t.Errorf("unexpected key route %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				name, _ := body["name"].(string)
+				if len(body) != 1 || !strings.HasPrefix(name, "enmaas-cli-") {
+					t.Errorf("key body = %#v", body)
+				}
+				if minted[id] {
+					t.Error("duplicate key mint")
+				}
+				minted[id] = true
+				_ = json.NewEncoder(w).Encode(map[string]any{"key": "sk-secret", "id": "key-" + id, "name": name, "username": email, "status": "active"})
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			args := []string{"--json", "--server", server.URL, "--token", "user-token", "users", "bulk-create", "--count", "3", "--email-prefix", tc.prefix, "--create-keys"}
+			if legacy {
+				legacyURL := direct.URL + "#ignored-fragment"
+				if tc.prefix == "malformed-url" {
+					legacyURL = "http://[not-an-ip]:8080"
+				}
+				args = append(args, "--maas-server", legacyURL, "--maas-username", "admin", "--maas-groups", "GE")
+			}
+			command.SetArgs(args)
+			if err := command.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(users) != 3 || len(minted) != 3 || directCalls.Load() != 0 {
+				t.Fatalf("users=%d partner keys=%d direct calls=%d", len(users), len(minted), directCalls.Load())
+			}
+			var result struct {
+				Users int `json:"created_users"`
+				Keys  int `json:"created_keys"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Users != 3 || result.Keys != 3 {
+				t.Errorf("invalid result: %s", stdout.String())
+			}
+			for _, secret := range []string{"sk-secret", "user-token"} {
+				if strings.Contains(stdout.String()+stderr.String(), secret) {
+					t.Error("output leaked secret")
+				}
+			}
+		})
 	}
 }
 
-// TestUsersBulkCreateCommandWithoutKeys characterizes the no-key bulk
-// creation path used by synthetic-data qualification: exactly the requested
-// number of partner-user creation requests, distinct UUID user IDs, the
-// run-specific email-prefix format, the fixed Bulk first-name tag with
-// per-index last-name tags, and an aggregate result of created_users=2 and
-// created_keys=0. The fixture serves only the partner-user creation route,
-// so any key-service request would fail the test.
 func TestUsersBulkCreateCommandWithoutKeys(t *testing.T) {
 	validUUID := func(value string) bool {
 		parsed, err := uuid.Parse(value)
@@ -1021,50 +1072,62 @@ func TestQuotaSetCommand(t *testing.T) {
 func TestUsersBulkCreateCommandWithPrivateCA(t *testing.T) {
 	authority := newTestCertificateAuthority(t, "Test Root CA")
 	var users, keys atomic.Int32
-	userServer := startTLSServer(t, authority.issueLoopback(t), http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.TLS == nil {
-			t.Error("user creation did not use TLS")
+	var mu sync.Mutex
+	var email string
+	server := startTLSServer(t, authority.issueLoopback(t), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.TLS == nil {
+			t.Error("partner request did not use TLS")
 		}
-		users.Add(1)
-		respondWithCreatedPartner(t, writer, request)
-	}))
-	keyServer := startTLSServer(t, authority.issueLoopback(t), http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.TLS == nil {
-			t.Error("key creation did not use TLS")
+		if r.Method != http.MethodPost {
+			t.Error("expected POST")
 		}
-		keys.Add(1)
-		body, _ := io.ReadAll(request.Body)
-		var createRequest struct {
+		if r.URL.Path == "/api/v1/users" {
+			var body struct {
+				UserID string         `json:"user_id"`
+				Tags   map[string]any `json:"tags"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || uuid.Validate(body.UserID) != nil {
+				t.Error("expected generated UUID")
+			}
+			email, _ = body.Tags["email"].(string)
+			users.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body.UserID, "active": true})
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/users/") || !strings.HasSuffix(r.URL.Path, "/keys") {
+			t.Error("unexpected key route")
+		}
+		var body struct {
 			Name string `json:"name"`
 		}
-		_ = json.Unmarshal(body, &createRequest)
-		writer.WriteHeader(http.StatusCreated)
-		_, _ = writer.Write([]byte(fmt.Sprintf(`{"key":"sk-oai-secret","keyPrefix":"sk-oai-prefix","id":"key-id","name":%q,"subscription":"","createdAt":"2026-11-21T12:00:00Z","ephemeral":false}`, createRequest.Name)))
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("invalid key request")
+		}
+		keys.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "key-id", "key": "sk-oai-secret", "name": body.Name, "username": email, "status": "active"})
 	}))
 	caFile := authority.writePEM(t, "ca.pem")
-
-	var stdout, stderr bytes.Buffer
-	command := cli.NewRootCommand(&stdout, &stderr)
-	command.SetArgs([]string{"--server", userServer.URL, "--ca-file", caFile, "users", "bulk-create", "--count", "1", "--create-keys", "--maas-server", keyServer.URL, "--maas-username", "admin@example.com", "--maas-groups", "GE"})
-	if err := command.Execute(); err != nil {
-		t.Fatalf("Execute() error = %v", err)
-	}
-	if users.Load() != 1 || keys.Load() != 1 {
-		t.Errorf("created users = %d, keys = %d, want 1 and 1 over TLS", users.Load(), keys.Load())
-	}
-
-	users.Store(0)
-	keys.Store(0)
-	stdout.Reset()
-	stderr.Reset()
-	command = cli.NewRootCommand(&stdout, &stderr)
-	command.SetArgs([]string{"--server", userServer.URL, "--ca-file", filepath.Join(t.TempDir(), "missing.pem"), "users", "bulk-create", "--count", "1", "--create-keys", "--maas-server", keyServer.URL, "--maas-username", "admin@example.com", "--maas-groups", "GE"})
-	err := command.Execute()
-	if err == nil || !strings.Contains(err.Error(), "CA certificate file") {
-		t.Fatalf("Execute() error = %v, want a CA certificate file error", err)
-	}
-	if users.Load() != 0 || keys.Load() != 0 {
-		t.Errorf("invalid CA configuration reached the services: users = %d, keys = %d", users.Load(), keys.Load())
+	for _, invalid := range []bool{false, true} {
+		users.Store(0)
+		keys.Store(0)
+		file := caFile
+		if invalid {
+			file = filepath.Join(t.TempDir(), "missing.pem")
+		}
+		var stdout, stderr bytes.Buffer
+		command := cli.NewRootCommand(&stdout, &stderr)
+		command.SetArgs([]string{"--server", server.URL, "--ca-file", file, "users", "bulk-create", "--count", "1", "--create-keys"})
+		err := command.Execute()
+		if invalid {
+			if err == nil || !strings.Contains(err.Error(), "CA certificate file") || users.Load() != 0 || keys.Load() != 0 {
+				t.Fatal("invalid CA reached the partner service or lacked diagnostic")
+			}
+		} else if err != nil || users.Load() != 1 || keys.Load() != 1 {
+			t.Fatalf("TLS bulk creation: users=%d keys=%d error=%v", users.Load(), keys.Load(), err)
+		}
 	}
 }
 
@@ -1361,4 +1424,298 @@ func respondWithCreatedPartner(t *testing.T, w http.ResponseWriter, r *http.Requ
 	}
 	w.WriteHeader(http.StatusCreated)
 	_, _ = fmt.Fprintf(w, `{"user_id":%q,"active":true}`, body.UserID)
+}
+
+func TestUsersBulkCreateKeyFailureDoesNotFallBack(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var users, keys, directCalls atomic.Int32
+			direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { directCalls.Add(1) }))
+			defer direct.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/users" {
+					users.Add(1)
+					respondWithCreatedPartner(t, w, r)
+					return
+				}
+				keys.Add(1)
+				http.Error(w, "key mint unavailable", status)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommand(&stdout, &stderr)
+			command.SetArgs([]string{"--server", server.URL, "--token", "user-token", "users", "bulk-create", "--count", "2", "--create-keys", "--maas-server", direct.URL, "--maas-username", "admin", "--maas-groups", "GE"})
+			if err := command.Execute(); err == nil {
+				t.Fatal("unavailable partner mint reported success")
+			}
+			if users.Load() != 1 || keys.Load() != 1 || directCalls.Load() != 0 || stdout.Len() != 0 {
+				t.Fatalf("users=%d partner=%d direct=%d stdout=%q", users.Load(), keys.Load(), directCalls.Load(), stdout.String())
+			}
+		})
+	}
+}
+
+func TestUsersBulkCreateRejectsMismatchedKeyResponse(t *testing.T) {
+	for _, field := range []string{"id", "name", "username", "key"} {
+		t.Run(field, func(t *testing.T) {
+			var email string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/users" {
+					var body struct {
+						UserID string         `json:"user_id"`
+						Tags   map[string]any `json:"tags"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					email, _ = body.Tags["email"].(string)
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body.UserID, "active": true})
+					return
+				}
+				var body struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				value := map[string]string{"id": "key-id", "name": body.Name, "username": email, "key": "sk-secret", "status": "active"}
+				if field == "username" {
+					value[field] = "admin"
+				} else {
+					value[field] = ""
+				}
+				_ = json.NewEncoder(w).Encode(value)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			cmd := cli.NewRootCommand(&stdout, &stderr)
+			cmd.SetArgs([]string{"--server", server.URL, "--token", "partner-token", "users", "bulk-create", "--create-keys"})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
+				t.Fatal("invalid ownership/metadata reported success")
+			}
+			if stdout.Len() != 0 || strings.Contains(err.Error()+stderr.String(), "sk-secret") {
+				t.Error("failure emitted result or secret")
+			}
+		})
+	}
+}
+
+// TestUsersBulkCreateRejectsUnconfirmedKeyResponses converts the four
+// synthetic review probes into regression coverage: a same-origin redirect
+// on the key mutation must not be followed, a failure body carrying
+// one-time key material must not reach diagnostics, and accepted-but-
+// unconfirmed or revoked key responses must not increment created_keys.
+// Confirmed account progress stays accurate in every failure diagnostic.
+func TestUsersBulkCreateRejectsUnconfirmedKeyResponses(t *testing.T) {
+	const responseMarker = "test-only-new-key-marker"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		keyState string
+	}{
+		{"redirect refused", http.StatusTemporaryRedirect, "active"},
+		{"failure response sanitized", http.StatusBadGateway, "active"},
+		{"revoked key not counted", http.StatusOK, "revoked"},
+		{"noncontract success not counted", http.StatusAccepted, "active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var followups, keyRequests atomic.Int32
+			var email string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/users":
+					var body struct {
+						ID   string            `json:"user_id"`
+						Tags map[string]string `json:"tags"`
+					}
+					if json.NewDecoder(r.Body).Decode(&body) != nil {
+						t.Error("unexpected account payload")
+						return
+					}
+					email = body.Tags["email"]
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"user_id": body.ID, "active": true})
+					return
+				case r.URL.Path == "/alternate":
+					followups.Add(1)
+				case strings.HasSuffix(r.URL.Path, "/keys"):
+					keyRequests.Add(1)
+					if tc.status == http.StatusTemporaryRedirect {
+						w.Header().Set("Location", "/alternate")
+						w.WriteHeader(tc.status)
+						return
+					}
+					if tc.status == http.StatusBadGateway {
+						http.Error(w, responseMarker, tc.status)
+						return
+					}
+					var request struct {
+						Name string `json:"name"`
+					}
+					if json.NewDecoder(r.Body).Decode(&request) != nil {
+						t.Error("unexpected key payload")
+						return
+					}
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(map[string]string{"id": "test-id", "key": responseMarker,
+						"name": request.Name, "username": email, "status": tc.keyState})
+				default:
+					t.Error("unexpected path")
+					return
+				}
+			}))
+			defer server.Close()
+
+			var out, diagnostic bytes.Buffer
+			cmd := cli.NewRootCommand(&out, &diagnostic)
+			cmd.SetArgs([]string{"--server", server.URL, "--token", "test-only-partner-bearer", "--json", "users", "bulk-create", "--create-keys"})
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("reported confirmed key creation for an unconfirmed response")
+			}
+			if hits := followups.Load(); hits != 0 {
+				t.Errorf("followed a same-origin redirect on the key mutation (%d extra requests)", hits)
+			}
+			if keyRequests.Load() != 1 {
+				t.Errorf("key requests = %d, want exactly one with no retry", keyRequests.Load())
+			}
+			message := err.Error() + diagnostic.String() + out.String()
+			if strings.Contains(message, responseMarker) {
+				t.Error("failure diagnostic included synthetic response key marker")
+			}
+			if !strings.Contains(message, "created_users=1 created_keys=0") {
+				t.Errorf("failure diagnostic lost confirmed progress counts: %v", err)
+			}
+			if out.Len() != 0 {
+				t.Errorf("failure produced success output: %q", out.String())
+			}
+		})
+	}
+}
+
+// TestUsersBulkCreateGuardsKeyNamesInDiagnostics holds the bulk key
+// diagnostics to the credential-safety contract: a generated key name —
+// built from --key-name-prefix — that overlaps the effective bearer, the
+// configured ENMAAS_TOKEN bearer, or only the quoted rendering of the
+// name must be withheld from failure diagnostics, while a safe name is
+// preserved as the operator's reconciliation handle. Confirmed counts
+// stay accurate in every failure diagnostic.
+func TestUsersBulkCreateGuardsKeyNamesInDiagnostics(t *testing.T) {
+	const effectiveBearer = "synthetic-active-bearer-fixture"
+	const configuredBearer = "synthetic-configured-bearer-fixture"
+	const oneTimeKey = "synthetic-new-api-key-fixture"
+	for _, tc := range []struct {
+		name, prefix, outcome string
+	}{
+		{"effective bearer name overlap", effectiveBearer, "gateway"},
+		{"configured bearer name overlap on name mismatch", configuredBearer, "name"},
+		{"quoted name overlap", `synthetic\formatted-bearer-fixture`, "gateway"},
+		{"safe name preserved", "ordinary-name", "gateway"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bearer := effectiveBearer
+			if tc.name == "quoted name overlap" {
+				bearer = `synthetic\\formatted-bearer-fixture`
+			}
+			t.Setenv("ENMAAS_TOKEN", configuredBearer)
+			var mu sync.Mutex
+			var accounts, keys int
+			emails := map[string]string{}
+			requestedNames := []string{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+bearer {
+					t.Error("unexpected method or authorization")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.URL.Path == "/api/v1/users" {
+					var request struct {
+						ID   string            `json:"user_id"`
+						Tags map[string]string `json:"tags"`
+					}
+					if json.NewDecoder(r.Body).Decode(&request) != nil || request.ID == "" || request.Tags["email"] == "" {
+						t.Error("invalid account request")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					accounts++
+					emails[request.ID] = request.Tags["email"]
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"user_id": request.ID, "active": true})
+					return
+				}
+				id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/keys")
+				email, ok := emails[id]
+				var request struct {
+					Name string `json:"name"`
+				}
+				if !ok || !strings.HasSuffix(r.URL.Path, "/keys") || json.NewDecoder(r.Body).Decode(&request) != nil {
+					t.Error("unexpected key request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				keys++
+				name := request.Name
+				requestedNames = append(requestedNames, name)
+				if keys == 2 {
+					switch tc.outcome {
+					case "gateway":
+						http.Error(w, oneTimeKey, http.StatusBadGateway)
+						return
+					case "name":
+						name = "different-name"
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": "key-" + strconv.Itoa(keys), "key": oneTimeKey, "name": name, "username": email, "status": "active"})
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			cmd := cli.NewRootCommand(&stdout, &stderr)
+			cmd.SetArgs([]string{"--server", server.URL, "--token", bearer, "--json", "users", "bulk-create", "--count", "3", "--create-keys", "--email-prefix", "Team", "--key-name-prefix", tc.prefix, "--maas-server", server.URL + "/direct"})
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("second mint should remain unconfirmed")
+			}
+			diagnostic := err.Error() + stderr.String() + stdout.String()
+			for _, secret := range []string{oneTimeKey, bearer, configuredBearer} {
+				if strings.Contains(diagnostic, secret) {
+					t.Errorf("diagnostic exposed synthetic credential material %q", secret)
+				}
+			}
+			if !strings.Contains(diagnostic, "created_users=2 created_keys=1") || stdout.Len() != 0 {
+				t.Errorf("expected two confirmed accounts, one confirmed key, and no success result: %v", err)
+			}
+			if tc.name == "safe name preserved" {
+				if len(requestedNames) != 2 || !strings.Contains(diagnostic, `"`+requestedNames[1]+`"`) {
+					t.Errorf("diagnostic omitted the safe reconciliation key name %v: %v", requestedNames, err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if accounts != 2 || keys != 2 {
+				t.Errorf("expected two account and two key requests, got %d and %d", accounts, keys)
+			}
+		})
+	}
+}
+
+func TestUsersBulkCreateWithoutKeys(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/users" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		respondWithCreatedPartner(t, w, r)
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	cmd := cli.NewRootCommand(&stdout, &stderr)
+	cmd.SetArgs([]string{"--server", server.URL, "--token", "partner-token", "users", "bulk-create", "--count", "2"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 || !strings.Contains(stdout.String(), "created_keys=0") {
+		t.Error("user-only bulk creation changed")
+	}
 }

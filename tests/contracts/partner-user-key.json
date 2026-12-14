@@ -1,0 +1,6 @@
+{
+  "id": "key-id", "name": "bulk-key", "key": "sk-fixture-only",
+  "username": "user@example.com", "subscription": "", "tenant": "models-as-a-service",
+  "status": "active", "creationDate": "2026-12-02T00:00:00Z",
+  "expirationDate": "2026-12-03T00:00:00Z", "lastUsedAt": ""
+}

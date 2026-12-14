@@ -1,0 +1,27 @@
+{
+  "maas-api": {
+    "requested": "quay.io/modden/enmaas-maas-api@sha256:fc4cec4e0f7737242f3a9f158dfe1c8d7576190b52eaa50d004e7877e0f19c83",
+    "amd64_manifest_digest": "sha256:408db7b9a324aae1cc779a8a9e385a6c97402422ed4dc9a12d75c8888ad24e80",
+    "config_digest": "sha256:c014db4aba58162d6f611d61d9ecafa7aa0d7e432ce65e77ac8e24088661d423"
+  },
+  "metering": {
+    "requested": "quay.io/redhat-et/pricetag-metering@sha256:e3984676f7596a75d25dad4b1c1514d9836ae9017920007e0b9fdea01765457e",
+    "amd64_manifest_digest": "sha256:e3984676f7596a75d25dad4b1c1514d9836ae9017920007e0b9fdea01765457e",
+    "config_digest": "sha256:bffa2e7a2c337a03fc9e5f8e1128602b5406d756bdaf043d4edb535b05ea7cfd"
+  },
+  "praxis": {
+    "requested": "quay.io/redhat-et/praxis-ai@sha256:240bcdaa73f4ca81a670dc0451db3072aa5190eca71f2af13c5ddfb75e49abdc",
+    "amd64_manifest_digest": "sha256:085f51f5bda6b547c48505da2f8891cbda74dfdf0f8653f9f4f77be9d48f77d5",
+    "config_digest": "sha256:3147003f4865d795019c465466f77b9a5ebc4a9852f112b1e26ec0e5d08c8ff0"
+  },
+  "postgresql": {
+    "requested": "registry.access.redhat.com/hi/postgresql@sha256:52e9435300b2fe89f8534e03e86d54179b86a1a4ca29a9c4bd426b000958a4b9",
+    "amd64_manifest_digest": "sha256:52e9435300b2fe89f8534e03e86d54179b86a1a4ca29a9c4bd426b000958a4b9",
+    "config_digest": "sha256:4ed3426c88ddbfaf4722f215711c6c8f04aa5f6058fc4437a69f01adb2bab7ce"
+  },
+  "test": {
+    "requested": "registry.access.redhat.com/ubi9/ubi-minimal@sha256:6b3eee1cd23c2a045648e963546a733110a5d53f190bce03157eff172d633892",
+    "amd64_manifest_digest": "sha256:2b68f424ef1766718f30b35a6b12e12b258a12b003eb6798f931bec8620a70eb",
+    "config_digest": "sha256:cf6e325f5dc5c2fb5cab63aa75400d4ca2b495ba24e9881422c111784280aa9c"
+  }
+}

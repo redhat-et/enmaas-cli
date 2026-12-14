@@ -65,7 +65,13 @@ func newKeysCreateCommand() *cobra.Command {
 			if expiresIn != "" {
 				request.ExpiresIn = expiresIn
 			}
-			response, err := apiKeyClient(command).Create(command.Context(), request)
+			// The key transport deliberately sends no bearer. Both the
+			// effective token and the ambient environment value are configured
+			// credentials and must stay out of diagnostics, including when an
+			// explicit flag overrides or empties the effective value.
+			client := apiKeyClient(command)
+			diagnosticBearers := []string{options.Token, os.Getenv("ENMAAS_TOKEN")}
+			response, err := client.Create(command.Context(), request, diagnosticBearers...)
 			if err != nil {
 				return err
 			}
@@ -82,11 +88,16 @@ func newKeysCreateCommand() *cobra.Command {
 				)
 			}
 			if err != nil {
-				// The destination error and returned identifier can contain key material.
-				target := "the caller's recent keys, including ephemeral keys,"
-				key := strings.TrimSpace(response.Key)
+				// The destination error and returned identifier can contain key
+				// material or a configured credential. Guard both ID
+				// representations against the configured credentials and the
+				// newly issued key; print the exact ID only when safe.
+				guarded := append(append([]string{}, diagnosticBearers...), strings.TrimSpace(response.Key))
 				quotedID := strconv.Quote(response.ID)
-				if !strings.Contains(response.ID, key) && !strings.Contains(quotedID, key) {
+				safeID := !client.CredentialsOverlapIdentifier(response.ID, guarded...) &&
+					!client.CredentialsOverlapIdentifier(quotedID, guarded...)
+				target := "the caller's recent keys, including ephemeral keys,"
+				if safeID {
 					target = "key ID " + quotedID
 				}
 				return fmt.Errorf("API key creation was confirmed, but credential delivery failed. Reconcile %s before retrying.", target)
