@@ -317,14 +317,17 @@ inventory. Inference authorization and any recipient-specific filtering
 require separate verification. See the [capability matrix](capability-matrix.md)
 for live qualification.
 
+On the [Mini registry revision `893ab56`](https://github.com/redhat-et/single-server-ai-gw/tree/893ab56c3481a34c483dae8ad79846704df943d2), the public `/v1/models` route returns a static, deployment-wide catalog without validating the recipient key. Sending a key with `models gateway` does not make that endpoint principal-aware. The root operator's `models registered` inventory is also separate from recipient entitlements. Principal-aware catalog filtering requires separate implementation and qualification; independently verify recipient-specific inference policy on the server.
+
 ### enmaas models register
 
 Register an upstream model through the standalone registry with authenticated `POST /api/v1/models`. Load the root operator bearer into `ENMAAS_TOKEN` through your approved credential tooling, or supply the existing global `--token` option. This credential is separate from an ordinary inference key. Only root operators may manage registrations; ordinary keys do not grant registry access.
 
-The registry listens on loopback port 18088. Forward it over SSH, then select the local tunnel with `--server`. For example, in a separate terminal:
+The registry listens on loopback port 18088. Before opening the tunnel or retrieving its certificate, verify the gateway SSH host-key fingerprint through a trusted console or administrator; a key merely saved on first contact is insufficient. Forward it over that verified SSH connection, then select the local tunnel with `--server`. For example, in a separate terminal:
 
 ```sh
-ssh -N -L 127.0.0.1:18088:127.0.0.1:18088 operator@registry.example.com
+ssh -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
+  -L 127.0.0.1:18088:127.0.0.1:18088 operator@registry.example.com
 ```
 
 Register with a three-minute timeout for backend probing and gateway activation:
@@ -350,6 +353,8 @@ Public IDs and upstream model names match `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$`
 Successful JSON output is `{"status":"registered","model":<definition>}`. The CLI requires the receipt to match the entire submitted definition. The server probes the backend and activates the gateway configuration. The CLI contacts only the registry; endpoint validation in the CLI accepts ordinary HTTP(S) origins, while the server enforces the stricter backend policy above.
 
 Registry server URLs must be origins without user info, paths, queries or fragments. All plaintext registry server URLs are rejected, including loopback: an SSH tunnel authenticates the remote host, not the local HTTP service. Obtain the installation-specific public `registry/tls.pem` through trusted SSH and use it as `--ca-file registry.pem`. The updated registry serves HTTPS through the loopback tunnel; do not bypass certificate verification or copy its private TLS key. The global default server remains `http://localhost:8080`, so select the registry explicitly with `--server` or `ENMAAS_SERVER`.
+
+The coordinated server source is Mini `893ab56`, merged through [Mini #88](https://github.com/redhat-et/single-server-ai-gw/pull/88). Follow [docs #2](https://github.com/redhat-et/enmaas-docs/pull/2) for interactive sudo certificate staging and SCP. Before certificate expiry, use the server's [explicit TLS renewal procedure](https://github.com/redhat-et/single-server-ai-gw/blob/893ab56c3481a34c483dae8ad79846704df943d2/docs/development/model-registry-security-audit.md#renew-the-registry-tls-identity). During renewal, `--ca-file` can contain both the old and new public certificates; retain both until verified activation or rollback completes. Reinstallation preserves the server identity.
 
 All registry commands refuse redirects, reject Go HTTP/2 debug tracing, bound responses to 1 MiB, and suppress untrusted error payloads. Mutations are not retried. Missing or malformed confirmation is reported as an unconfirmed mutation: reconcile with `models registered` before retrying. See the [capability matrix](capability-matrix.md#standalone-registry-qualification) for the live evidence scope.
 

@@ -99,6 +99,8 @@ result is separate from the historical profiles linked above, which were not
 retested with the new registry. It establishes the tested evaluation scope;
 it does not establish production readiness or OpenShift qualification.
 
+The current coordinated registry source is [Mini `893ab56`](https://github.com/redhat-et/single-server-ai-gw/tree/893ab56c3481a34c483dae8ad79846704df943d2), merged through Mini #88 on 2026-12-17. The command routes and eight-field definition remain compatible. That source pin does not extend the earlier live evaluation to the later HTTPS transport or production certificate renewal.
+
 | # | Command | Repaired RHEL evaluation candidate | Offline coverage |
 |---|---|---|---|
 | 24 | `models register` | **LV** — compiled CLI registration succeeded through the real registry, authenticated GPU backend probe and gateway activation. | OF |
@@ -138,8 +140,6 @@ four decimal places. The input rate is flat across all input, including cache.
 Use `--timeout 3m` for registration and removal. The CLI sends exactly eight
 definition fields and resolves neither backend secrets nor cache price fields.
 See [registry command reference](cli-reference.md#enmaas-models-register).
-No live result is claimed for the client's optional HTTPS registry transport;
-its custom-CA behavior has offline coverage.
+All three registry commands require verified HTTPS, including loopback SSH tunnels. Offline/compiled fixtures cover this contract; the historical live results above used the earlier HTTP transport and do not qualify the new TLS deployment. Use the installation-specific public registry certificate with `--ca-file`; no generic TLS bypass is supported. No fresh AWS/RHEL upgrade or production certificate renewal is claimed here.
 
-
-The registry security follow-up now requires verified HTTPS for all three commands, including loopback SSH tunnels. Updated offline/compiled fixtures cover this contract; the historical live results above used the earlier HTTP transport and do not qualify the new TLS deployment. Use the installation-specific public registry certificate with `--ca-file`; no generic TLS bypass is supported.
+Mini `893ab56` advertises a public, static deployment-wide model catalog. Its root registry inventory and global upstream-model allowlist do not implement recipient-specific catalog filtering or model entitlements. The CLI displays the server's response; supplying a recipient key does not establish that the server validated it on this public route. Principal-aware model-catalog enforcement remains separate work from registration and must be qualified alongside server-side inference authorization. See the coordinated [operator guide in docs #2](https://github.com/redhat-et/enmaas-docs/pull/2).
