@@ -203,8 +203,8 @@ func TestModelsGatewayHelpAndOperationalCount(t *testing.T) {
 	}
 	root := cli.NewRootCommand(nil, nil)
 	group, _, err := root.Find([]string{"models"})
-	if err != nil || len(group.Commands()) != 3 {
-		t.Fatal("expected exactly the three model discovery operations")
+	if err != nil || len(group.Commands()) != 6 {
+		t.Fatal("expected three model discovery and three registry operations")
 	}
 	count := 0
 	for _, path := range collectVisibleCommandPaths(root) {
@@ -216,8 +216,8 @@ func TestModelsGatewayHelpAndOperationalCount(t *testing.T) {
 			count++
 		}
 	}
-	if count != 23 {
-		t.Fatalf("operational commands = %d, want 23", count)
+	if count != 26 {
+		t.Fatalf("operational commands = %d, want 26", count)
 	}
 }
 

@@ -1,6 +1,6 @@
 # EnMaaS CLI capability matrix
 
-The [CLI reference](cli-reference.md) lists all 23 operational commands and
+The [CLI reference](cli-reference.md) lists all 26 operational commands, including the standalone registry and
 their endpoint and credential requirements. Each live result below applies
 to its tested artifacts and configuration.
 
@@ -90,3 +90,56 @@ Check PriceTag capabilities and credentials before relying on usage,
 catalog, policy or quota routes. The selected release also needs a
 disposition for [unconfirmed compensating revocation](onboarding.md#failure-recovery)
 after a failed issuance-tracking write.
+
+## Standalone registry qualification
+
+The three registry commands bring the operational total to 26. The completed
+RHEL evaluation used the repaired candidate profile at Mini `fad55f5`. This
+result is separate from the historical profiles linked above, which were not
+retested with the new registry. It establishes the tested evaluation scope;
+it does not establish production readiness or OpenShift qualification.
+
+The current coordinated registry source is [Mini `893ab56`](https://github.com/redhat-et/single-server-ai-gw/tree/893ab56c3481a34c483dae8ad79846704df943d2), merged through Mini #88 on 2026-12-17. The command routes and eight-field definition remain compatible. That source pin does not extend the earlier live evaluation to the later HTTPS transport or production certificate renewal.
+
+| # | Command | Repaired RHEL evaluation candidate | Offline coverage |
+|---|---|---|---|
+| 24 | `models register` | **LV** — compiled CLI registration succeeded through the real registry, authenticated GPU backend probe and gateway activation. | OF |
+| 25 | `models registered` | **LV** — fresh compiled CLI returned the exact empty registry catalog before registration. | OF |
+| 26 | `models unregister` | **LV** — compiled CLI removal succeeded in the CLI/UI lifecycle using a slash-containing model ID. | OF |
+
+These results were reported by the live qualification operator on 2026-12-02.
+The registry was reached through an SSH tunnel to its RHEL loopback listener
+on port 18088 using the separate root operator bearer. Independent registry
+checks returned 401 for anonymous and invalid authentication, 200 for the
+valid operator, and 403 for a foreign Origin.
+
+The completed evidence covers:
+
+- CLI registration and removal, UI re-addition, update and removal, and CLI
+  re-addition, all using a slash-containing model ID. Registrations persisted
+  across a registry restart.
+- All 20 gateway checks: ordinary-key Chat, streaming and Responses answers
+  with usage; authentication failures with 401; unknown-alias and header
+  denials; Messages denial for the OpenAI-only backend; and preservation of
+  both existing mock backends. Direct GPU Chat and Responses usage and
+  invalid-backend-key rejection with 401 also passed.
+- Immutable GPU ledger cost evidence agreeing with the actual quota API.
+- Rejection of an unserved upstream model without configuration changes.
+- Injected activation failure restoring the real configuration files, their
+  permissions and the previous price, with no pending transactions.
+
+The live served model was `qwen3.8-27b-int4`, registered under the public ID
+`local/qwen3.8-27b-int4`. The results apply to this repaired evaluation
+candidate and the tested lifecycle and failure paths. They do not extend to
+other deployment profiles, production qualification or OpenShift.
+
+The verified contract uses HTTP backend origins at allowlisted RFC1918 IPv4
+addresses and ports, preconfigured credential aliases matching
+`^[a-z][a-z0-9_-]{0,31}$`, and prices from 0 through 999999.9999 with at most
+four decimal places. The input rate is flat across all input, including cache.
+Use `--timeout 3m` for registration and removal. The CLI sends exactly eight
+definition fields and resolves neither backend secrets nor cache price fields.
+See [registry command reference](cli-reference.md#enmaas-models-register).
+All three registry commands require verified HTTPS, including loopback SSH tunnels. Offline/compiled fixtures cover this contract; the historical live results above used the earlier HTTP transport and do not qualify the new TLS deployment. Use the installation-specific public registry certificate with `--ca-file`; no generic TLS bypass is supported. No fresh AWS/RHEL upgrade or production certificate renewal is claimed here.
+
+Mini `893ab56` advertises a public, static deployment-wide model catalog. Its root registry inventory and global upstream-model allowlist do not implement recipient-specific catalog filtering or model entitlements. The CLI displays the server's response; supplying a recipient key does not establish that the server validated it on this public route. Principal-aware model-catalog enforcement remains separate work from registration and must be qualified alongside server-side inference authorization. See the coordinated [operator guide in docs #2](https://github.com/redhat-et/enmaas-docs/pull/2).

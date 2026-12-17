@@ -59,6 +59,31 @@ enmaas --server "$GATEWAY_ORIGIN" models gateway --key-file "$KEY_FILE" --json
 Use `models public` only with an origin that the deployment operator has
 configured for anonymous inventory.
 
+Use [models register, registered and unregister](docs/cli-reference.md#enmaas-models-register)
+for standalone model registration. Load the separate root operator bearer into
+`ENMAAS_TOKEN` and forward the registry's loopback port over SSH. Ordinary
+inference keys do not grant registry access. Retrieve the registry public certificate through trusted SSH and save it as `registry.pem`; verified HTTPS is required even inside the tunnel. For example, with the tunnel open:
+
+```sh
+enmaas --server https://127.0.0.1:18088 --ca-file registry.pem --timeout 3m models register local/qwen3.8-27b-int4 \
+  --upstream-model qwen3.8-27b-int4 --endpoint http://10.0.0.4:8000 \
+  --credential qwen --input-usd-per-million 0.10 --output-usd-per-million 0.30
+enmaas --server https://127.0.0.1:18088 --ca-file registry.pem models registered --json
+```
+
+`--credential` names a preconfigured server-side alias. The current registry
+accepts allowlisted private IPv4 backend origins over HTTP. Both prices are
+required, allow zero, and have a maximum of 999999.9999 with four decimal
+places; the input rate includes cached input. The repaired RHEL evaluation
+candidate at Mini `fad55f5` passed the CLI/UI registration lifecycle, gateway
+inference and usage checks, ledger/quota agreement, restart persistence and
+activation rollback checks. These results cover the tested evaluation profile;
+they do not establish production readiness or OpenShift qualification. See the
+[capability matrix](docs/capability-matrix.md#standalone-registry-qualification)
+for the verified scope.
+
+The historical live registry evaluation predates the HTTPS remediation; current TLS behavior is covered by the updated client and compiled fixtures.
+
 - [CLI reference](docs/cli-reference.md) for command syntax, endpoints, and credential scopes.
 - [Capability matrix](docs/capability-matrix.md) for deployment prerequisites and verified profiles.
 - [Onboarding runbook](docs/onboarding.md) for issuance, credential delivery, and offboarding.

@@ -1,0 +1,14 @@
+{
+  "models": [
+    {
+      "id": "org/qwen:mini",
+      "model": "Qwen/Qwen3",
+      "endpoint": "http://10.0.0.4:8000",
+      "context": 32768,
+      "output": 8192,
+      "credential": "qwen",
+      "input_usd_per_million": 0,
+      "output_usd_per_million": 0
+    }
+  ]
+}

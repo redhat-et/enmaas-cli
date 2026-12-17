@@ -7,6 +7,9 @@ Available Commands:
   gateway     List models advertised by an authenticated Praxis gateway
   list        List available models
   public      List the standalone gateway's public model catalog
+  register    Register a standalone upstream model
+  registered  List standalone model registrations
+  unregister  Remove a standalone model registration
 
 Flags:
   -h, --help   help for models
